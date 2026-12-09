@@ -616,9 +616,19 @@ export interface WebQrLoginState {
   status: 'IDLE' | 'STARTING' | 'WAITING_SCAN' | 'LOGGED_IN' | 'FAILED' | 'CANCELLED';
   message: string;
   qrImageDataUrl: string | null;
+  fullImageDataUrl?: string | null;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  interactiveMode?: boolean;
   nickname?: string;
   updatedAt: string;
 }
+
+export type WebQrInputAction =
+  | { type: 'click'; x: number; y: number }
+  | { type: 'type'; text: string }
+  | { type: 'key'; key: 'Backspace' | 'Enter' | 'Escape' | 'Tab' | 'ArrowLeft' | 'ArrowRight' }
+  | { type: 'refresh' };
 
 export type SyncDirection = 'BOTH' | 'PUSH' | 'PULL';
 

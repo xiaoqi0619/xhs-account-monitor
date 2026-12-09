@@ -14,6 +14,7 @@ import type {
   NoteCommentsResult,
   NoteSnapshot,
   ProfileSnapshot,
+  WebQrInputAction,
   WebQrLoginState,
 } from '../shared/types.ts';
 import {
@@ -434,11 +435,19 @@ export function parseImportedCookiesInput(rawInput: string): Cookie[] {
 export class XhsCollector {
   private config: AppConfig;
   private qrCancelRequested = false;
+  private activeQrPage: Page | null = null;
+  private qrInteractiveMode = false;
+  private qrActionLock = false;
+  private qrDeadlineMs = 0;
   private webQrState: WebQrLoginState = {
     active: false,
     status: 'IDLE',
     message: '',
     qrImageDataUrl: null,
+    fullImageDataUrl: null,
+    viewportWidth: 1366,
+    viewportHeight: 880,
+    interactiveMode: false,
     updatedAt: nowIso(),
   };
 
@@ -578,6 +587,133 @@ export class XhsCollector {
     }
   }
 
+  private async captureFullLoginPageDataUrl(page: Page): Promise<string | null> {
+    try {
+      const buf = await page.screenshot({
+        type: 'jpeg',
+        quality: 78,
+      });
+      return `data:image/jpeg;base64,${buf.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
+  async setWebQrInteractiveMode(enabled: boolean): Promise<WebQrLoginState> {
+    this.qrInteractiveMode = Boolean(enabled);
+    this.webQrState = {
+      ...this.webQrState,
+      interactiveMode: this.qrInteractiveMode,
+      updatedAt: nowIso(),
+    };
+    if (this.qrInteractiveMode && this.activeQrPage && !this.qrActionLock) {
+      this.qrActionLock = true;
+      try {
+        this.qrDeadlineMs = Math.max(this.qrDeadlineMs, Date.now() + 2 * 60_000);
+        const fullShot = await this.captureFullLoginPageDataUrl(this.activeQrPage);
+        if (fullShot) {
+          this.webQrState = {
+            ...this.webQrState,
+            fullImageDataUrl: fullShot,
+            updatedAt: nowIso(),
+          };
+        }
+      } finally {
+        this.qrActionLock = false;
+      }
+    }
+    return this.getWebQrLoginState();
+  }
+
+  async dispatchWebQrInput(action: WebQrInputAction): Promise<{
+    ok: boolean;
+    message?: string;
+    inputFocused?: boolean;
+    state: WebQrLoginState;
+  }> {
+    if (!this.webQrState.active || !this.activeQrPage) {
+      return {
+        ok: false,
+        message: '当前没有活跃的网页登录会话，请先点击获取二维码',
+        state: this.getWebQrLoginState(),
+      };
+    }
+    if (this.qrActionLock) {
+      return {
+        ok: false,
+        message: '正在处理上一次操作，请稍候',
+        state: this.getWebQrLoginState(),
+      };
+    }
+
+    this.qrActionLock = true;
+    const page = this.activeQrPage;
+    let inputFocused = false;
+    try {
+      this.qrDeadlineMs = Math.max(this.qrDeadlineMs, Date.now() + 2 * 60_000);
+      if (action.type === 'click') {
+        const vw = this.webQrState.viewportWidth || 1366;
+        const vh = this.webQrState.viewportHeight || 880;
+        const x = Math.max(0, Math.min(vw - 1, Math.round(Number(action.x) || 0)));
+        const y = Math.max(0, Math.min(vh - 1, Math.round(Number(action.y) || 0)));
+        await page.mouse.click(x, y);
+        await sleep(360);
+        inputFocused = await page
+          .evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            if (!el) return false;
+            const tag = el.tagName;
+            return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+          })
+          .catch(() => false);
+      } else if (action.type === 'type') {
+        const cleanText = String(action.text || '').slice(0, 200);
+        if (cleanText) {
+          await page.keyboard.type(cleanText, { delay: 40 });
+          await sleep(260);
+        }
+      } else if (action.type === 'key') {
+        const allowedKeys = new Set([
+          'Backspace',
+          'Enter',
+          'Escape',
+          'Tab',
+          'ArrowLeft',
+          'ArrowRight',
+        ]);
+        if (allowedKeys.has(action.key)) {
+          await page.keyboard.press(action.key);
+          await sleep(260);
+        }
+      }
+
+      const fullShot = await this.captureFullLoginPageDataUrl(page);
+      const qrShot = this.qrInteractiveMode
+        ? this.webQrState.qrImageDataUrl
+        : await this.captureLoginQrDataUrl(page);
+      this.webQrState = {
+        ...this.webQrState,
+        fullImageDataUrl: fullShot || this.webQrState.fullImageDataUrl,
+        qrImageDataUrl: qrShot || this.webQrState.qrImageDataUrl,
+        updatedAt: nowIso(),
+      };
+
+      return {
+        ok: true,
+        inputFocused,
+        state: this.getWebQrLoginState(),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `页面交互失败：${err instanceof Error ? err.message : String(err)}`,
+        state: this.getWebQrLoginState(),
+      };
+    } finally {
+      this.qrActionLock = false;
+    }
+  }
+
   /**
    * 云端无头网页二维码扫码登录：在无桌面 Linux 服务器上截取小红书登录二维码推送至 Web 控制台扫码
    */
@@ -595,11 +731,18 @@ export class XhsCollector {
 
     browserBusy = true;
     this.qrCancelRequested = false;
+    this.qrInteractiveMode = false;
+    this.qrActionLock = false;
+    this.qrDeadlineMs = Date.now() + maxWaitMinutes * 60_000;
     this.webQrState = {
       active: true,
       status: 'STARTING',
       message: '正在启动无头浏览器获取小红书登录二维码...',
       qrImageDataUrl: null,
+      fullImageDataUrl: null,
+      viewportWidth: 1366,
+      viewportHeight: 880,
+      interactiveMode: false,
       updatedAt: nowIso(),
     };
 
@@ -609,6 +752,7 @@ export class XhsCollector {
         onProgress?.('正在启动无头浏览器获取登录二维码...');
         context = await this.launchContext(false, true);
         const page = context.pages()[0] || (await context.newPage());
+        this.activeQrPage = page;
         await page.goto('https://www.xiaohongshu.com/explore', {
           waitUntil: 'domcontentloaded',
           timeout: 45_000,
@@ -649,20 +793,26 @@ export class XhsCollector {
         }
 
         const firstQr = await this.captureLoginQrDataUrl(page);
+        const firstFull = await this.captureFullLoginPageDataUrl(page);
         this.webQrState = {
           active: true,
           status: 'WAITING_SCAN',
           message: '请使用小红书空白号（小号）扫描下方二维码完成登录',
           qrImageDataUrl: firstQr,
+          fullImageDataUrl: firstFull,
+          viewportWidth: 1366,
+          viewportHeight: 880,
+          interactiveMode: this.qrInteractiveMode,
           updatedAt: nowIso(),
         };
 
-        const deadline = Date.now() + maxWaitMinutes * 60_000;
+        this.qrDeadlineMs = Date.now() + maxWaitMinutes * 60_000;
         let lastShotAt = Date.now();
 
-        while (Date.now() < deadline && !this.qrCancelRequested) {
-          await sleep(1800);
+        while (Date.now() < this.qrDeadlineMs && !this.qrCancelRequested) {
+          await sleep(1500);
           if (this.qrCancelRequested) break;
+          if (this.qrActionLock) continue;
 
           const check = await this.checkPageLoggedIn(page);
           if (check.loggedIn) {
@@ -672,6 +822,8 @@ export class XhsCollector {
               status: 'LOGGED_IN',
               message: `扫码登录成功${check.nickname ? `（${check.nickname}）` : ''}，登录态已保存！`,
               qrImageDataUrl: null,
+              fullImageDataUrl: null,
+              interactiveMode: false,
               nickname: check.nickname,
               updatedAt: nowIso(),
             };
@@ -680,14 +832,28 @@ export class XhsCollector {
             return;
           }
 
-          // 若遇到验证码/风控拦截提示用户改用 Cookie 导入（绝不自动绕过验证码）
+          if (this.qrInteractiveMode) {
+            const nextFull = await this.captureFullLoginPageDataUrl(page);
+            if (nextFull) {
+              this.webQrState = {
+                ...this.webQrState,
+                fullImageDataUrl: nextFull,
+                interactiveMode: true,
+                updatedAt: nowIso(),
+              };
+            }
+            lastShotAt = Date.now();
+            continue;
+          }
+
           const gate = await this.checkAuthOrCaptchaGate(page);
           if (gate.blocked && gate.reason?.includes('滑块')) {
             const shot = await this.captureLoginQrDataUrl(page);
             this.webQrState = {
+              ...this.webQrState,
               active: true,
               status: 'WAITING_SCAN',
-              message: '检测到平台安全验证，建议切换至「导入 Cookie」页签从本地电脑同步登录态',
+              message: '检测到平台安全验证，可点击下方「完整交互页面」手动操作或切换「导入 Cookie」同步',
               qrImageDataUrl: shot || this.webQrState.qrImageDataUrl,
               updatedAt: nowIso(),
             };
@@ -695,8 +861,7 @@ export class XhsCollector {
             continue;
           }
 
-          // 每 8 秒刷新一次二维码截屏，如二维码提示过期则点击刷新图标
-          if (Date.now() - lastShotAt >= 8000) {
+          if (Date.now() - lastShotAt >= 6000) {
             try {
               const expired = await page.evaluate(() => {
                 const modalTxt =
@@ -749,9 +914,14 @@ export class XhsCollector {
           status: 'FAILED',
           message: `获取登录二维码失败：${err instanceof Error ? err.message : String(err)}`,
           qrImageDataUrl: null,
+          fullImageDataUrl: null,
+          interactiveMode: false,
           updatedAt: nowIso(),
         };
       } finally {
+        this.activeQrPage = null;
+        this.qrInteractiveMode = false;
+        this.qrActionLock = false;
         if (context) {
           await context.close().catch(() => {});
         }

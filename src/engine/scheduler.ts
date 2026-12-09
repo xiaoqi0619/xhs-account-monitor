@@ -6,6 +6,7 @@ import type {
   DailyAnalyticsReport,
   RuntimeStatus,
   SchedulerMode,
+  WebQrInputAction,
   WebQrLoginState,
 } from '../shared/types.ts';
 import {
@@ -318,7 +319,7 @@ export class MonitorScheduler {
   startWebQrLogin(): { ok: boolean; message: string } {
     const wasPausedAuth = this.mode === 'PAUSED_AUTH';
     return this.collector.startWebQrLogin(
-      3,
+      5,
       (msg) => {
         this.progressText = msg;
       },
@@ -332,6 +333,14 @@ export class MonitorScheduler {
 
   getWebQrLoginState(): WebQrLoginState {
     return this.collector.getWebQrLoginState();
+  }
+
+  async setWebQrInteractiveMode(enabled: boolean): Promise<WebQrLoginState> {
+    return this.collector.setWebQrInteractiveMode(enabled);
+  }
+
+  async dispatchWebQrInput(action: WebQrInputAction) {
+    return this.collector.dispatchWebQrInput(action);
   }
 
   cancelWebQrLogin(): void {

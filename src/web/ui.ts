@@ -1538,7 +1538,8 @@ export function renderDashboardHtml(): string {
     .dialog-title { font-size: 14.5px; font-weight: 600; }
     .dialog-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-    .cloud-dialog-box { width: min(480px, 100%); }
+    .cloud-dialog-box { width: min(480px, 100%); transition: width 0.16s ease; }
+    .cloud-dialog-box.is-full-view { width: min(940px, 96vw); max-height: 94vh; overflow-y: auto; }
     .qr-stage {
       min-height: 240px;
       border-radius: 10px;
@@ -1560,6 +1561,49 @@ export function renderDashboardHtml(): string {
       background: #fff;
       object-fit: contain;
     }
+    .remote-screen-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1366 / 880;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: #0d0e11;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .remote-screen-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      cursor: crosshair;
+      touch-action: manipulation;
+    }
+    .remote-click-dot {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      margin: -9px 0 0 -9px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: rgba(94, 106, 210, 0.28);
+      pointer-events: none;
+      animation: remoteClickPulse 0.45s ease-out forwards;
+    }
+    @keyframes remoteClickPulse {
+      from { transform: scale(0.5); opacity: 1; }
+      to { transform: scale(1.65); opacity: 0; }
+    }
+    .remote-kbd-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .remote-kbd-bar .input { flex: 1; min-width: 180px; }
     .cookie-textarea {
       width: 100%;
       min-height: 150px;
@@ -2544,7 +2588,7 @@ export function renderDashboardHtml(): string {
 
   <!-- Cloud Web QR Login & Cookie Sync Modal -->
   <div id="cloudLoginModal" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cloudLoginTitle" onclick="if(event.target===this)closeCloudLoginModal()">
-    <div class="dialog-box cloud-dialog-box">
+    <div id="cloudLoginDialogBox" class="dialog-box cloud-dialog-box">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
         <div class="dialog-title" id="cloudLoginTitle">小红书登录</div>
         <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudLoginModal()" aria-label="关闭登录窗口">
@@ -2556,13 +2600,38 @@ export function renderDashboardHtml(): string {
         <button type="button" class="seg-btn" data-cltab="cookie" onclick="switchCloudLoginTab('cookie')">导入 Cookie</button>
       </div>
       <div id="cloudLoginQrPane" style="display:flex;flex-direction:column;gap:12px;">
-        <div class="qr-stage">
-          <img id="qrPreviewImg" class="hidden" src="" alt="小红书登录二维码" />
-          <div id="qrStatusText" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">点击下方按钮获取登录二维码</div>
+        <div id="qrCompactView" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="qr-stage">
+            <img id="qrPreviewImg" class="hidden" src="" alt="小红书登录二维码" />
+            <div id="qrStatusText" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">点击下方按钮获取登录二维码</div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="openFullLoginViewBtn" onclick="toggleFullLoginView(true)">完整页面交互</button>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
+              <button type="button" class="btn btn-primary" id="startQrBtn" onclick="startWebQrLogin()">获取二维码</button>
+            </div>
+          </div>
         </div>
-        <div class="dialog-actions">
-          <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
-          <button type="button" class="btn btn-primary" id="startQrBtn" onclick="startWebQrLogin()">获取二维码</button>
+        <div id="qrFullInteractiveView" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span id="fullLoginStatusText" style="font-size:12px;color:var(--text-secondary);">直接点击页面进行操作，需输验证码时用下方输入框发送</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn" onclick="sendRemoteRefresh()">刷新画面</button>
+              <button type="button" class="btn" onclick="toggleFullLoginView(false)">返回扫码</button>
+            </div>
+          </div>
+          <div class="remote-screen-wrap" id="remoteScreenWrap">
+            <img id="fullLoginPreviewImg" class="remote-screen-img hidden" src="" alt="完整登录页交互画面" onclick="handleRemoteScreenClick(event)" />
+            <div id="fullLoginLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在加载完整登录页面...</div>
+            <span id="remoteClickDot" class="remote-click-dot hidden"></span>
+          </div>
+          <div class="remote-kbd-bar">
+            <input id="remoteKeyboardInput" type="text" autocomplete="off" class="input mono" aria-label="远程键盘输入" placeholder="点击上方输入框后在此输入验证码或手机号，回车发送..." onkeydown="handleRemoteKbdKeydown(event)" />
+            <button type="button" class="btn btn-primary" id="remoteSendTextBtn" onclick="sendRemoteTypedText()">发送</button>
+            <button type="button" class="btn" onclick="sendRemoteKey('Backspace')">退格</button>
+            <button type="button" class="btn" onclick="sendRemoteKey('Enter')">回车</button>
+          </div>
         </div>
       </div>
       <div id="cloudLoginCookiePane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
@@ -2613,6 +2682,10 @@ export function renderDashboardHtml(): string {
     let lightboxImages = [];
     let cloudLoginPollTimer = null;
     let cloudLoginTab = 'qr';
+    let qrFullViewActive = false;
+    let qrViewportW = 1366;
+    let qrViewportH = 880;
+    let qrSessionActive = false;
     let cloudSyncPollTimer = null;
     let lightboxIndex = 0;
     let lightboxRegistry = {};
@@ -4066,7 +4139,37 @@ export function renderDashboardHtml(): string {
       loadOverview();
     }
 
+    function applyFullLoginViewUi(enabled) {
+      qrFullViewActive = Boolean(enabled);
+      const box = document.getElementById('cloudLoginDialogBox');
+      const compact = document.getElementById('qrCompactView');
+      const fullView = document.getElementById('qrFullInteractiveView');
+      if (box) box.classList.toggle('is-full-view', qrFullViewActive && cloudLoginTab === 'qr');
+      if (compact) compact.classList.toggle('hidden', qrFullViewActive);
+      if (fullView) fullView.classList.toggle('hidden', !qrFullViewActive);
+    }
+
+    async function toggleFullLoginView(enabled) {
+      applyFullLoginViewUi(enabled);
+      if (enabled && !qrSessionActive) {
+        await startWebQrLogin();
+      }
+      try {
+        const res = await fetch('/api/actions/login-qr/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ interactive: Boolean(enabled) })
+        }).then(function(r) { return r.json(); });
+        if (res && res.ok && res.state) {
+          renderWebQrState(res.state);
+        }
+      } catch (e) {
+        // ignore
+      }
+    }
+
     function openCloudLoginModal(tab, autoStartQr) {
+      applyFullLoginViewUi(false);
       document.getElementById('cloudLoginModal').classList.remove('hidden');
       switchCloudLoginTab(tab || 'qr');
       if ((tab || 'qr') === 'qr' && autoStartQr) {
@@ -4076,6 +4179,7 @@ export function renderDashboardHtml(): string {
 
     function switchCloudLoginTab(tab) {
       cloudLoginTab = tab === 'cookie' ? 'cookie' : 'qr';
+      if (cloudLoginTab !== 'qr') applyFullLoginViewUi(false);
       document.querySelectorAll('#cloudLoginTabs .seg-btn').forEach(function(b) {
         b.classList.toggle('active', b.getAttribute('data-cltab') === cloudLoginTab);
       });
@@ -4091,8 +4195,10 @@ export function renderDashboardHtml(): string {
     }
 
     function closeCloudLoginModal() {
-      const wasActive = Boolean(cloudLoginPollTimer);
+      const wasActive = Boolean(cloudLoginPollTimer) || qrSessionActive;
       stopWebQrPolling();
+      applyFullLoginViewUi(false);
+      qrSessionActive = false;
       document.getElementById('cloudLoginModal').classList.add('hidden');
       if (wasActive) {
         fetch('/api/actions/login-qr/cancel', { method: 'POST' }).catch(function() {});
@@ -4101,10 +4207,19 @@ export function renderDashboardHtml(): string {
 
     function renderWebQrState(st) {
       if (!st) return;
+      qrSessionActive = Boolean(st.active);
+      if (st.viewportWidth) qrViewportW = st.viewportWidth;
+      if (st.viewportHeight) qrViewportH = st.viewportHeight;
+
       const img = document.getElementById('qrPreviewImg');
       const txt = document.getElementById('qrStatusText');
       const btn = document.getElementById('startQrBtn');
+      const fullImg = document.getElementById('fullLoginPreviewImg');
+      const fullLoading = document.getElementById('fullLoginLoadingText');
+      const fullTxt = document.getElementById('fullLoginStatusText');
+
       if (txt) txt.textContent = st.message || '';
+      if (fullTxt && st.message) fullTxt.textContent = st.message;
       if (img) {
         if (st.qrImageDataUrl) {
           img.src = st.qrImageDataUrl;
@@ -4113,20 +4228,115 @@ export function renderDashboardHtml(): string {
           img.classList.add('hidden');
         }
       }
+      if (fullImg) {
+        if (st.fullImageDataUrl) {
+          fullImg.src = st.fullImageDataUrl;
+          fullImg.classList.remove('hidden');
+          if (fullLoading) fullLoading.classList.add('hidden');
+        } else {
+          fullImg.classList.add('hidden');
+          if (fullLoading) {
+            fullLoading.textContent = st.active ? '正在加载完整登录页面...' : (st.message || '会话未启动');
+            fullLoading.classList.remove('hidden');
+          }
+        }
+      }
       if (btn) {
         btn.disabled = Boolean(st.active);
         btn.textContent = st.active ? '等待扫码...' : (st.qrImageDataUrl ? '刷新二维码' : '获取二维码');
       }
       if (st.status === 'LOGGED_IN') {
         stopWebQrPolling();
+        qrSessionActive = false;
         showToast(st.message || '小红书登录成功', 'ok');
         setTimeout(function() {
+          applyFullLoginViewUi(false);
           document.getElementById('cloudLoginModal').classList.add('hidden');
           loadOverview();
         }, 700);
       } else if (!st.active && (st.status === 'FAILED' || st.status === 'CANCELLED')) {
         stopWebQrPolling();
+        qrSessionActive = false;
       }
+    }
+
+    async function dispatchRemoteLoginInput(payload) {
+      try {
+        const res = await fetch('/api/actions/login-qr/input', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function(r) { return r.json(); });
+        if (res && res.state) {
+          renderWebQrState(res.state);
+        }
+        if (res && res.ok && res.inputFocused) {
+          const kbd = document.getElementById('remoteKeyboardInput');
+          if (kbd) kbd.focus();
+        } else if (res && !res.ok && res.message) {
+          showToast(res.message, 'warn');
+        }
+      } catch (e) {
+        showToast('页面操作发送失败，请重试', 'danger');
+      }
+    }
+
+    function handleRemoteScreenClick(e) {
+      const img = document.getElementById('fullLoginPreviewImg');
+      const wrap = document.getElementById('remoteScreenWrap');
+      if (!img || !wrap) return;
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const x = Math.round(relX * qrViewportW);
+      const y = Math.round(relY * qrViewportH);
+
+      const dot = document.getElementById('remoteClickDot');
+      if (dot) {
+        const wrapRect = wrap.getBoundingClientRect();
+        dot.style.left = Math.round(e.clientX - wrapRect.left) + 'px';
+        dot.style.top = Math.round(e.clientY - wrapRect.top) + 'px';
+        dot.classList.remove('hidden');
+        dot.style.animation = 'none';
+        void dot.offsetWidth;
+        dot.style.animation = '';
+      }
+      dispatchRemoteLoginInput({ type: 'click', x: x, y: y });
+    }
+
+    async function sendRemoteTypedText() {
+      const kbd = document.getElementById('remoteKeyboardInput');
+      const text = (kbd && kbd.value) || '';
+      if (!text) return;
+      const btn = document.getElementById('remoteSendTextBtn');
+      if (btn) btn.disabled = true;
+      try {
+        await dispatchRemoteLoginInput({ type: 'type', text: text });
+        if (kbd) kbd.value = '';
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function handleRemoteKbdKeydown(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const kbd = document.getElementById('remoteKeyboardInput');
+        if (kbd && kbd.value) {
+          sendRemoteTypedText();
+        } else {
+          sendRemoteKey('Enter');
+        }
+      }
+    }
+
+    function sendRemoteKey(key) {
+      dispatchRemoteLoginInput({ type: 'key', key: key });
+    }
+
+    function sendRemoteRefresh() {
+      dispatchRemoteLoginInput({ type: 'refresh' });
     }
 
     async function pollWebQrStatus() {

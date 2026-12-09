@@ -9,7 +9,12 @@ import {
 import { runMidnightReconcileAndDailySummary } from '../engine/reconciler.ts';
 import type { MonitorScheduler } from '../engine/scheduler.ts';
 import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
-import type { SyncDatabaseDump, SyncDirection, SyncProgressState } from '../shared/types.ts';
+import type {
+  SyncDatabaseDump,
+  SyncDirection,
+  SyncProgressState,
+  WebQrInputAction,
+} from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
   getLocalDateKey,
@@ -426,6 +431,42 @@ export function createWebApp(
 
   app.get('/api/actions/login-qr/status', (c) => {
     return c.json({ ok: true, state: scheduler.getWebQrLoginState() });
+  });
+
+  app.post('/api/actions/login-qr/mode', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { interactive?: boolean };
+    const state = await scheduler.setWebQrInteractiveMode(Boolean(body.interactive));
+    return c.json({ ok: true, state });
+  });
+
+  app.post('/api/actions/login-qr/input', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<WebQrInputAction>;
+    const rawType = String(body.type || '');
+    let action: WebQrInputAction;
+    if (rawType === 'click') {
+      action = {
+        type: 'click',
+        x: Number((body as { x?: number }).x || 0),
+        y: Number((body as { y?: number }).y || 0),
+      };
+    } else if (rawType === 'type') {
+      action = {
+        type: 'type',
+        text: String((body as { text?: string }).text || ''),
+      };
+    } else if (rawType === 'key') {
+      action = {
+        type: 'key',
+        key: String((body as { key?: string }).key || 'Enter') as Extract<
+          WebQrInputAction,
+          { type: 'key' }
+        >['key'],
+      };
+    } else {
+      action = { type: 'refresh' };
+    }
+    const res = await scheduler.dispatchWebQrInput(action);
+    return c.json(res);
   });
 
   app.post('/api/actions/login-qr/cancel', (c) => {

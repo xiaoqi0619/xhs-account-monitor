@@ -579,6 +579,10 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('syncBothBtn') &&
         htmlBody.includes('runCloudSync') &&
         htmlBody.includes('cloudLoginModal') &&
+        htmlBody.includes('openFullLoginViewBtn') &&
+        htmlBody.includes('qrFullInteractiveView') &&
+        htmlBody.includes('remoteKeyboardInput') &&
+        htmlBody.includes('handleRemoteScreenClick') &&
         htmlBody.includes('exportCookies') &&
         htmlBody.includes('importCookies') &&
         htmlBody.includes('logoutBtn') &&
@@ -1093,6 +1097,26 @@ async function runSelfTest(): Promise<void> {
       });
       assert.equal(rLogout.status, 200);
       assert.ok((rLogout.headers.get('set-cookie') || '').includes('Max-Age=0'));
+
+      // 8.4 网页扫码完整交互模式切换与无活跃会话防崩溃校验
+      const rQrMode = await app.request('http://198.51.100.10:3000/api/actions/login-qr/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+        body: JSON.stringify({ interactive: true }),
+      });
+      assert.equal(rQrMode.status, 200);
+      const qrModeJson = (await rQrMode.json()) as { ok: boolean; state: { interactiveMode?: boolean } };
+      assert.equal(qrModeJson.ok, true);
+      assert.equal(qrModeJson.state.interactiveMode, true);
+
+      const rQrInputIdle = await app.request('http://198.51.100.10:3000/api/actions/login-qr/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+        body: JSON.stringify({ type: 'click', x: 500, y: 400 }),
+      });
+      assert.equal(rQrInputIdle.status, 200);
+      const qrInputIdleJson = (await rQrInputIdle.json()) as { ok: boolean };
+      assert.equal(qrInputIdleJson.ok, false, '无活跃扫码会话时转发点击应优雅返回 false');
     } finally {
       if (prevPubEnv === undefined) delete process.env.PUBLIC_URL;
       else process.env.PUBLIC_URL = prevPubEnv;
