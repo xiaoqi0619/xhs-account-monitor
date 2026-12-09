@@ -1,0 +1,24 @@
+services:
+  xhs-monitor:
+    build:
+      context: .
+      args:
+        # 国内云服务器建议保留阿里源加速；海外服务器可将 APT_MIRROR 留空
+        APT_MIRROR: mirrors.aliyun.com
+        NPM_REGISTRY: https://registry.npmmirror.com
+    container_name: xhs-monitor
+    init: true
+    shm_size: "1gb"
+    mem_limit: 1536m
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - HOST=0.0.0.0
+      - XHS_CLOUD_MODE=1
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    volumes:
+      - ./config:/app/config
+      - ./storage:/app/storage

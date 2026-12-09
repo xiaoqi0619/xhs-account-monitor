@@ -8,8 +8,11 @@ pnpm-debug.log*
 node.exe
 nodejs/
 
-# 个人本地隐私配置文件（含监控目标链接、Bark Key 与 QQ 邮箱授权码，切勿上传公开仓库）
+# 个人本地隐私配置文件（含监控目标链接、Bark Key、QQ 邮箱授权码与云端密码，切勿上传公开仓库）
 config/config.local.json
+.env
+.env.local
+.playwright-browsers/
 
 # 本地运行时永久存储的数据（保留目录分类结构 .gitkeep，忽略个人抓取数据与登录态）
 storage/photos/avatars/*

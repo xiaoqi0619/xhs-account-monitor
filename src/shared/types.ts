@@ -50,7 +50,9 @@ export interface AppConfig {
   pushDailyReportToBark: boolean;
   /** 本地 Web 控制台端口，默认 3000 */
   port: number;
-  /** 本机 Chrome 可执行文件路径 */
+  /** 云端/公网外部访问地址（可选，如 http://服务器IP:3000 或 https://xhs.example.com，留空默认 localhost） */
+  publicBaseUrl: string;
+  /** 本机 Chrome / Chromium 可执行文件路径 */
   chromeExecutablePath: string;
   /** 是否无头运行（建议保持 false 降低风控） */
   headless: boolean;
@@ -489,4 +491,17 @@ export interface RuntimeStatus {
   lastError: string | null;
   totalRuns: number;
   lastChangesCount: number;
+  /** 当前是否运行在无桌面服务器环境（如 Linux VPS / Docker） */
+  isHeadlessServer?: boolean;
+  /** 是否开启了公网访问密码锁 */
+  authEnabled?: boolean;
+}
+
+export interface WebQrLoginState {
+  active: boolean;
+  status: 'IDLE' | 'STARTING' | 'WAITING_SCAN' | 'LOGGED_IN' | 'FAILED' | 'CANCELLED';
+  message: string;
+  qrImageDataUrl: string | null;
+  nickname?: string;
+  updatedAt: string;
 }

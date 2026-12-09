@@ -6,10 +6,22 @@ import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
 import {
   extractUserIdFromProfileUrl,
   getLocalDateKey,
+  getWebAuthPassword,
   getYesterdayDateKey,
+  isHeadlessServerEnv,
   saveConfig,
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
+import {
+  checkLoginRateLimit,
+  clearLoginFailures,
+  clearSessionCookieHeader,
+  createSessionCookieHeader,
+  createWebAuthMiddleware,
+  recordLoginFailure,
+  renderLoginPageHtml,
+  verifyPlainPassword,
+} from './auth.ts';
 import { renderDashboardHtml } from './ui.ts';
 
 function getMimeType(ext: string): string {
@@ -30,6 +42,55 @@ function getMimeType(ext: string): string {
 
 export function createWebApp(db: MonitorDatabase, scheduler: MonitorScheduler): Hono {
   const app = new Hono();
+
+  // 可选公网密码鉴权中间件（未配置 WEB_PASSWORD 时零侵入自动放行）
+  app.use('*', createWebAuthMiddleware(db));
+
+  // 健康检查接口（不含敏感数据，供 Docker / 反向代理探活）
+  app.get('/api/health', (c) => {
+    return c.json({
+      ok: true,
+      status: 'up',
+      isHeadlessServer: isHeadlessServerEnv(),
+      authEnabled: Boolean(getWebAuthPassword()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // 控制台密码登录页与鉴权接口
+  app.get('/login', (c) => {
+    if (!getWebAuthPassword()) {
+      return c.redirect('/', 302);
+    }
+    return c.html(renderLoginPageHtml());
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const expected = getWebAuthPassword();
+    if (!expected) {
+      return c.json({ ok: true });
+    }
+    const rl = checkLoginRateLimit(c);
+    if (rl.blocked) {
+      return c.json(
+        { ok: false, error: `密码错误次数过多，请 ${rl.retryMinutes} 分钟后再试` },
+        429
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { password?: string };
+    if (!verifyPlainPassword(body.password || '', expected)) {
+      recordLoginFailure(c);
+      return c.json({ ok: false, error: '访问密码错误' }, 401);
+    }
+    clearLoginFailures(c);
+    c.header('Set-Cookie', createSessionCookieHeader(c, expected, db));
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout', (c) => {
+    c.header('Set-Cookie', clearSessionCookieHeader(c));
+    return c.json({ ok: true });
+  });
 
   // 首页可视化控制台
   app.get('/', (c) => {
@@ -261,11 +322,41 @@ export function createWebApp(db: MonitorDatabase, scheduler: MonitorScheduler): 
   });
 
   app.post('/api/actions/login', async (c) => {
+    if (isHeadlessServerEnv()) {
+      const res = scheduler.startWebQrLogin();
+      return c.json({ ...res, mode: 'web_qr' });
+    }
     void scheduler.openInteractiveLogin();
     return c.json({
       ok: true,
+      mode: 'desktop',
       message: '正在弹出 Chrome 浏览器，请在窗口中扫码登录小红书（登录完成后会自动保存会话）',
     });
+  });
+
+  app.post('/api/actions/login-qr/start', (c) => {
+    const res = scheduler.startWebQrLogin();
+    return c.json(res);
+  });
+
+  app.get('/api/actions/login-qr/status', (c) => {
+    return c.json({ ok: true, state: scheduler.getWebQrLoginState() });
+  });
+
+  app.post('/api/actions/login-qr/cancel', (c) => {
+    scheduler.cancelWebQrLogin();
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/actions/cookies/export', async (c) => {
+    const res = await scheduler.exportSessionCookies();
+    return c.json(res);
+  });
+
+  app.post('/api/actions/cookies/import', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { cookiesText?: string };
+    const res = await scheduler.importSessionCookies(body.cookiesText || '');
+    return c.json(res);
   });
 
   app.post('/api/actions/test-bark', async (c) => {

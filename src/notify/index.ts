@@ -1,4 +1,5 @@
 import type { AppConfig, MonitorEvent } from '../shared/types.ts';
+import { resolveDashboardBaseUrl } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { BarkNotifier, type NotificationChannel, type PushPayload } from './bark.ts';
 import { QqMailNotifier } from './qq-mail.ts';
@@ -9,10 +10,10 @@ export class NotificationHub {
   private channels: NotificationChannel[] = [];
   private barkChannel: BarkNotifier;
   private qqMailChannel: QqMailNotifier;
-  private dashboardPort: number;
+  private dashboardBaseUrl: string;
 
   constructor(config: AppConfig) {
-    this.dashboardPort = config.port || 3000;
+    this.dashboardBaseUrl = resolveDashboardBaseUrl(config);
     this.barkChannel = new BarkNotifier({
       barkKey: config.barkKey,
       barkServerUrl: config.barkServerUrl,
@@ -89,11 +90,11 @@ export class NotificationHub {
 
     for (let i = 0; i < pushable.length; i++) {
       const ev = pushable[i];
-      let url = `http://localhost:${this.dashboardPort}/`;
+      let url = `${this.dashboardBaseUrl}/`;
       if (ev.eventType === 'DAILY_REPORT' || ev.eventType === 'TIME_REVIEW_ALERT') {
-        url = `http://localhost:${this.dashboardPort}/#daily`;
+        url = `${this.dashboardBaseUrl}/#daily`;
       } else if (ev.noteId) {
-        url = `http://localhost:${this.dashboardPort}/#note-${ev.noteId}`;
+        url = `${this.dashboardBaseUrl}/#note-${ev.noteId}`;
       }
 
       const res = await this.sendPayload({

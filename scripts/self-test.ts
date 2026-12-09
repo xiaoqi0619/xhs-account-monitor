@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {
+  parseImportedCookiesInput,
   selectNewCommentUsersForRedId,
   selectNotesToInspect,
 } from '../src/collector/xhs-collector.ts';
@@ -15,8 +16,10 @@ import { LOGS_DIR, NOTE_PHOTOS_DIR, REPORTS_DIR } from '../src/shared/paths.ts';
 import type { AppConfig, CollectResult } from '../src/shared/types.ts';
 import {
   DEFAULT_CONFIG,
+  detectChromePath,
   normalizeQqMailAddress,
   normalizeQqMailAuthCode,
+  resolveDashboardBaseUrl,
 } from '../src/shared/utils.ts';
 import { MonitorDatabase } from '../src/storage/database.ts';
 import { createWebApp } from '../src/web/server.ts';
@@ -544,9 +547,14 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_burstExtraRecentNotes') &&
         htmlBody.includes('cfg_qqMailUser') &&
         htmlBody.includes('cfg_qqMailAuthCode') &&
+        htmlBody.includes('cfg_publicBaseUrl') &&
+        htmlBody.includes('cloudLoginModal') &&
+        htmlBody.includes('exportCookies') &&
+        htmlBody.includes('importCookies') &&
+        htmlBody.includes('logoutBtn') &&
         htmlBody.includes('testQqMail') &&
         htmlBody.includes('floatingTip'),
-      '设置页应开放三态分层区间、QQ 邮箱通知与防遮挡悬浮提示层'
+      '设置页与控制台应开放三态分层区间、QQ 邮箱通知、云端扫码/Cookie 同步与防遮挡悬浮提示层'
     );
     assert.ok(!htmlBody.includes('cfg_qqMailTo'), '设置页应已完全移除收件邮箱选项');
     assert.ok(
@@ -930,8 +938,134 @@ async function runSelfTest(): Promise<void> {
     assert.equal(repBackA.report?.account.userId, 'test_uid_001', '账号 A 的历史日报应完整保留');
     console.log('✓ [通过] 7. 多账号切换全维度数据隔离、切回免重建档 & 0→1 篇笔记详情抓取校验');
 
+    // ------------------------------------------------------------------
+    // 测试 8：云端模式（Cookie 解析、公网直达链接、纯 HTTP 密码鉴权、健康检查）
+    // ------------------------------------------------------------------
+    // 8.1 Cookie 多格式解析 + 域名白名单过滤
+    const parsedFromExport = parseImportedCookiesInput(
+      JSON.stringify({
+        exportedAt: '2099-05-01T00:00:00.000Z',
+        cookies: [
+          { name: 'web_session', value: 'sess_123', domain: '.xiaohongshu.com', path: '/' },
+          { name: 'other_site', value: 'leak', domain: '.example.com', path: '/' },
+        ],
+      })
+    );
+    assert.equal(parsedFromExport.length, 1, '导出 JSON 解析必须自动过滤非小红书域名 Cookie');
+    assert.equal(parsedFromExport[0]?.name, 'web_session');
+
+    const parsedFromArray = parseImportedCookiesInput(
+      JSON.stringify([
+        { name: 'a1', value: 'a1_val', domain: '.xiaohongshu.com', sameSite: 'no_restriction' },
+        { name: 'webId', value: 'wid_val', domain: '.xhscdn.com', expirationDate: 1999999999 },
+      ])
+    );
+    assert.equal(parsedFromArray.length, 2, '应兼容 Cookie-Editor 数组格式及 xhscdn 域名');
+    assert.equal(parsedFromArray[0]?.sameSite, 'None');
+
+    const parsedFromHeader = parseImportedCookiesInput('Cookie: web_session=abc; a1=def; gid=ghi');
+    assert.equal(parsedFromHeader.length, 3, '应兼容浏览器请求头 Cookie: 字符串格式');
+    assert.equal(parsedFromHeader[0]?.domain, '.xiaohongshu.com');
+
+    // 8.2 公网直达地址与跨平台浏览器路径探测
+    const prevPubEnv = process.env.PUBLIC_URL;
+    const prevPwdEnv = process.env.WEB_PASSWORD;
+    try {
+      delete process.env.PUBLIC_URL;
+      assert.equal(
+        resolveDashboardBaseUrl({ port: 3000, publicBaseUrl: '' }),
+        'http://localhost:3000'
+      );
+      assert.equal(
+        resolveDashboardBaseUrl({ port: 3000, publicBaseUrl: 'http://198.51.100.10:3000///' }),
+        'http://198.51.100.10:3000'
+      );
+      process.env.PUBLIC_URL = 'https://xhs.example.com/';
+      assert.equal(
+        resolveDashboardBaseUrl({ port: 3000, publicBaseUrl: 'http://198.51.100.10:3000' }),
+        'https://xhs.example.com'
+      );
+      assert.equal(typeof detectChromePath(), 'string');
+
+      // 8.3 公网访问密码锁（纯 HTTP IPv4 兼容 + HTTPS 自动加 Secure + /api/health 放行）
+      process.env.WEB_PASSWORD = 'test-cloud-secret-99';
+
+      const rHealth = await app.request('/api/health');
+      assert.equal(rHealth.status, 200, '健康检查接口即使开启密码锁也必须放行');
+      const healthJson = (await rHealth.json()) as { ok: boolean; authEnabled: boolean };
+      assert.equal(healthJson.ok, true);
+      assert.equal(healthJson.authEnabled, true);
+
+      const rUnauthApi = await app.request('/api/overview');
+      assert.equal(rUnauthApi.status, 401, '未登录访问 API 必须返回 401');
+
+      const rUnauthPage = await app.request('/');
+      assert.equal(rUnauthPage.status, 302, '未登录访问首页必须 302 跳转至 /login');
+      assert.equal(rUnauthPage.headers.get('location'), '/login');
+
+      const rLoginPage = await app.request('/login');
+      assert.equal(rLoginPage.status, 200);
+      const loginHtml = await rLoginPage.text();
+      const loginScript = loginHtml.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(loginScript && loginScript[1], '登录页应包含内联提交脚本');
+      new vm.Script(loginScript[1]);
+
+      const rWrongPwd = await app.request('http://198.51.100.10:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'wrong-password' }),
+      });
+      assert.equal(rWrongPwd.status, 401, '错误密码必须返回 401');
+
+      const rHttpLogin = await app.request('http://198.51.100.10:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'test-cloud-secret-99' }),
+      });
+      assert.equal(rHttpLogin.status, 200, '正确密码应登录成功');
+      const httpSetCookie = rHttpLogin.headers.get('set-cookie') || '';
+      assert.ok(httpSetCookie.includes('HttpOnly'), '会话 Cookie 必须开启 HttpOnly');
+      assert.ok(
+        !httpSetCookie.includes('Secure'),
+        '纯 HTTP IPv4 访问时不能带 Secure 标记，否则浏览器会丢弃登录态'
+      );
+
+      const rHttpsLogin = await app.request('http://198.51.100.10:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ password: 'test-cloud-secret-99' }),
+      });
+      assert.equal(rHttpsLogin.status, 200);
+      const httpsSetCookie = rHttpsLogin.headers.get('set-cookie') || '';
+      assert.ok(httpsSetCookie.includes('Secure'), 'HTTPS 反代访问时应自动附加 Secure 标记');
+
+      const cookiePair = httpSetCookie.split(';')[0] || '';
+      const rAuthedApi = await app.request('http://198.51.100.10:3000/api/overview', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(rAuthedApi.status, 200, '携带有效登录 Cookie 访问 /api/overview 必须返回 200');
+      const authedOv = (await rAuthedApi.json()) as { status: { authEnabled?: boolean } };
+      assert.equal(authedOv.status.authEnabled, true);
+
+      const rLogout = await app.request('http://198.51.100.10:3000/api/auth/logout', {
+        method: 'POST',
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(rLogout.status, 200);
+      assert.ok((rLogout.headers.get('set-cookie') || '').includes('Max-Age=0'));
+    } finally {
+      if (prevPubEnv === undefined) delete process.env.PUBLIC_URL;
+      else process.env.PUBLIC_URL = prevPubEnv;
+      if (prevPwdEnv === undefined) delete process.env.WEB_PASSWORD;
+      else process.env.WEB_PASSWORD = prevPwdEnv;
+    }
+    console.log('✓ [通过] 8. 云端模式（Cookie 多格式解析、公网链接、纯 HTTP/HTTPS 密码鉴权与健康检查）');
+
     console.log('==============================================================');
-    console.log('  全部 7 大核心测试场景 100% 通过！');
+    console.log('  全部 8 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

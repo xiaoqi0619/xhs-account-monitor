@@ -1,4 +1,10 @@
-import { chromium, type BrowserContext, type Page, type Response } from 'playwright-core';
+import {
+  chromium,
+  type BrowserContext,
+  type Cookie,
+  type Page,
+  type Response,
+} from 'playwright-core';
 import { BROWSER_PROFILE_DIR, ensureAllDirectories } from '../shared/paths.ts';
 import type {
   AppConfig,
@@ -8,15 +14,18 @@ import type {
   NoteCommentsResult,
   NoteSnapshot,
   ProfileSnapshot,
+  WebQrLoginState,
 } from '../shared/types.ts';
 import {
   dedupeXhsImageUrls,
   extractIpFromRenderedTimeText,
   extractUserIdFromProfileUrl,
+  isHeadlessServerEnv,
   normalizeIpLocation,
   normalizeProfileBio,
   normalizeProfileGender,
   normalizeProfileNickname,
+  nowIso,
   parseXhsCount,
 } from '../shared/utils.ts';
 
@@ -251,8 +260,118 @@ function parseApiCommentItem(
   return { root, subs };
 }
 
+export function parseImportedCookiesInput(rawInput: string): Cookie[] {
+  const text = String(rawInput || '').trim();
+  if (!text) return [];
+
+  const normalizeSameSite = (v: unknown): 'Strict' | 'Lax' | 'None' => {
+    const s = String(v || '').toLowerCase();
+    if (s === 'strict') return 'Strict';
+    if (s === 'none' || s === 'no_restriction') return 'None';
+    return 'Lax';
+  };
+
+  const isXhsDomain = (domain: string): boolean => {
+    const d = domain.toLowerCase().replace(/^\./, '');
+    return (
+      d === 'xiaohongshu.com' ||
+      d.endsWith('.xiaohongshu.com') ||
+      d === 'xhscdn.com' ||
+      d.endsWith('.xhscdn.com')
+    );
+  };
+
+  const toPlaywrightCookie = (raw: Record<string, unknown>): Cookie | null => {
+    const name = String(raw.name || '').trim();
+    const value = String(raw.value ?? '');
+    if (!name) return null;
+    const rawDomain = String(raw.domain || '.xiaohongshu.com').trim();
+    if (!isXhsDomain(rawDomain)) return null;
+    const domain = rawDomain.startsWith('.') || rawDomain.includes('.') ? rawDomain : '.xiaohongshu.com';
+    const pathVal = String(raw.path || '/').trim() || '/';
+    const expRaw = raw.expires ?? raw.expirationDate;
+    const expires =
+      typeof expRaw === 'number' && Number.isFinite(expRaw) && expRaw > 0
+        ? Math.floor(expRaw)
+        : -1;
+    return {
+      name,
+      value,
+      domain,
+      path: pathVal,
+      expires,
+      httpOnly: Boolean(raw.httpOnly),
+      secure: Boolean(raw.secure),
+      sameSite: normalizeSameSite(raw.sameSite),
+    };
+  };
+
+  // 1. 尝试解析 JSON（兼容本系统导出格式、Playwright storageState、Cookie-Editor 数组）
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      let list: unknown[] = [];
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.cookies)) {
+          list = obj.cookies;
+        } else if (
+          obj.storageState &&
+          typeof obj.storageState === 'object' &&
+          Array.isArray((obj.storageState as Record<string, unknown>).cookies)
+        ) {
+          list = (obj.storageState as Record<string, unknown>).cookies as unknown[];
+        }
+      }
+      const out: Cookie[] = [];
+      for (const item of list) {
+        if (item && typeof item === 'object') {
+          const c = toPlaywrightCookie(item as Record<string, unknown>);
+          if (c) out.push(c);
+        }
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // fallback to Cookie header parsing
+    }
+  }
+
+  // 2. 兼容直接粘贴浏览器请求头中的 Cookie 字符串（如 a1=...; web_session=...）
+  const headerClean = text.replace(/^cookie\s*:\s*/i, '').trim();
+  const out: Cookie[] = [];
+  for (const part of headerClean.split(';')) {
+    const seg = part.trim();
+    const eq = seg.indexOf('=');
+    if (eq <= 0) continue;
+    const name = seg.slice(0, eq).trim();
+    const value = seg.slice(eq + 1).trim();
+    if (!name || /[\s\r\n]/.test(name)) continue;
+    out.push({
+      name,
+      value,
+      domain: '.xiaohongshu.com',
+      path: '/',
+      expires: -1,
+      httpOnly: false,
+      secure: true,
+      sameSite: 'Lax',
+    });
+  }
+  return out;
+}
+
 export class XhsCollector {
   private config: AppConfig;
+  private qrCancelRequested = false;
+  private webQrState: WebQrLoginState = {
+    active: false,
+    status: 'IDLE',
+    message: '',
+    qrImageDataUrl: null,
+    updatedAt: nowIso(),
+  };
 
   constructor(config: AppConfig) {
     this.config = config;
@@ -262,21 +381,52 @@ export class XhsCollector {
     this.config = config;
   }
 
-  private async launchContext(forceHeaded = false): Promise<BrowserContext> {
+  getWebQrLoginState(): WebQrLoginState {
+    return { ...this.webQrState };
+  }
+
+  cancelWebQrLogin(): void {
+    this.qrCancelRequested = true;
+    if (this.webQrState.active) {
+      this.webQrState = {
+        ...this.webQrState,
+        status: 'CANCELLED',
+        message: '正在取消网页扫码登录...',
+        updatedAt: nowIso(),
+      };
+    }
+  }
+
+  private async launchContext(forceHeaded = false, forceHeadless = false): Promise<BrowserContext> {
     ensureAllDirectories();
-    const useHeadless = forceHeaded ? false : Boolean(this.config.headless);
+    const useHeadless = forceHeadless
+      ? true
+      : isHeadlessServerEnv()
+      ? true
+      : forceHeaded
+      ? false
+      : Boolean(this.config.headless);
     const launchArgs = [
       '--disable-blink-features=AutomationControlled',
       '--no-default-browser-check',
       '--no-first-run',
       '--window-size=1366,880',
     ];
+    if (process.platform === 'linux') {
+      launchArgs.push(
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu'
+      );
+    }
     if (useHeadless) {
       launchArgs.unshift('--headless=new');
     }
 
+    const executablePath = (this.config.chromeExecutablePath || '').trim() || undefined;
     const context = await chromium.launchPersistentContext(BROWSER_PROFILE_DIR, {
-      executablePath: this.config.chromeExecutablePath,
+      ...(executablePath ? { executablePath } : {}),
       headless: useHeadless,
       userAgent:
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
@@ -295,6 +445,353 @@ export class XhsCollector {
     });
 
     return context;
+  }
+
+  private async checkPageLoggedIn(page: Page): Promise<{ loggedIn: boolean; nickname: string }> {
+    try {
+      return await page.evaluate(() => {
+        const unwrap = (v: any): any => {
+          if (!v || typeof v !== 'object') return v;
+          if ('_rawValue' in v) return v._rawValue;
+          if ('_value' in v) return v._value;
+          return v;
+        };
+        const w = window as unknown as Record<string, any>;
+        const userState = unwrap(w.__INITIAL_STATE__?.user) || {};
+        const loggedInFlag = unwrap(userState.loggedIn);
+        const info = unwrap(userState.userInfo) || {};
+        const hasRealIdentity = Boolean(info && info.redId && !info.guest);
+        const loginModal = document.querySelector('.login-container, .login-modal');
+        const sideProfileLink = document.querySelector(
+          '.user.side-bar-component, a[href*="/user/profile/"] .channel'
+        );
+        return {
+          loggedIn:
+            (loggedInFlag === true || (hasRealIdentity && Boolean(sideProfileLink))) &&
+            !loginModal,
+          nickname: String(info?.nickname || ''),
+        };
+      });
+    } catch {
+      return { loggedIn: false, nickname: '' };
+    }
+  }
+
+  private async captureLoginQrDataUrl(page: Page): Promise<string | null> {
+    const selectors = [
+      '.login-container',
+      '.login-modal',
+      '.qrcode-img',
+      '[class*="qrcode"]',
+    ];
+    for (const sel of selectors) {
+      try {
+        const loc = page.locator(sel).first();
+        if (await loc.isVisible({ timeout: 600 })) {
+          const box = await loc.boundingBox();
+          if (box && box.width >= 120 && box.height >= 120) {
+            const buf = await loc.screenshot({ type: 'png' });
+            return `data:image/png;base64,${buf.toString('base64')}`;
+          }
+        }
+      } catch {
+        // try next selector
+      }
+    }
+    try {
+      const buf = await page.screenshot({
+        type: 'png',
+        clip: { x: 240, y: 110, width: 880, height: 640 },
+      });
+      return `data:image/png;base64,${buf.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 云端无头网页二维码扫码登录：在无桌面 Linux 服务器上截取小红书登录二维码推送至 Web 控制台扫码
+   */
+  startWebQrLogin(
+    maxWaitMinutes = 3,
+    onProgress?: (msg: string) => void,
+    onSuccess?: (nickname: string) => void
+  ): { ok: boolean; message: string } {
+    if (this.webQrState.active) {
+      return { ok: true, message: '网页扫码会话已在运行中' };
+    }
+    if (browserBusy) {
+      return { ok: false, message: '当前浏览器正在执行采集任务，请稍候几秒再试' };
+    }
+
+    browserBusy = true;
+    this.qrCancelRequested = false;
+    this.webQrState = {
+      active: true,
+      status: 'STARTING',
+      message: '正在启动无头浏览器获取小红书登录二维码...',
+      qrImageDataUrl: null,
+      updatedAt: nowIso(),
+    };
+
+    void (async () => {
+      let context: BrowserContext | null = null;
+      try {
+        onProgress?.('正在启动无头浏览器获取登录二维码...');
+        context = await this.launchContext(false, true);
+        const page = context.pages()[0] || (await context.newPage());
+        await page.goto('https://www.xiaohongshu.com/explore', {
+          waitUntil: 'domcontentloaded',
+          timeout: 45_000,
+        });
+        await sleep(2200);
+
+        const initialCheck = await this.checkPageLoggedIn(page);
+        if (initialCheck.loggedIn) {
+          this.webQrState = {
+            active: false,
+            status: 'LOGGED_IN',
+            message: `当前会话已登录${initialCheck.nickname ? `（${initialCheck.nickname}）` : ''}，无需重复扫码`,
+            qrImageDataUrl: null,
+            nickname: initialCheck.nickname,
+            updatedAt: nowIso(),
+          };
+          onSuccess?.(initialCheck.nickname);
+          return;
+        }
+
+        // 若登录弹窗尚未自动弹出，尝试点击页面上的「登录」按钮唤出二维码
+        try {
+          const modalVisible = await page
+            .locator('.login-container, .login-modal')
+            .first()
+            .isVisible({ timeout: 1000 });
+          if (!modalVisible) {
+            const loginBtn = page
+              .locator('.login-btn, .side-bar-component button:has-text("登录"), button:has-text("登录")')
+              .first();
+            if (await loginBtn.isVisible({ timeout: 1500 })) {
+              await loginBtn.click().catch(() => {});
+              await sleep(1600);
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        const firstQr = await this.captureLoginQrDataUrl(page);
+        this.webQrState = {
+          active: true,
+          status: 'WAITING_SCAN',
+          message: '请使用小红书空白号（小号）扫描下方二维码完成登录',
+          qrImageDataUrl: firstQr,
+          updatedAt: nowIso(),
+        };
+
+        const deadline = Date.now() + maxWaitMinutes * 60_000;
+        let lastShotAt = Date.now();
+
+        while (Date.now() < deadline && !this.qrCancelRequested) {
+          await sleep(1800);
+          if (this.qrCancelRequested) break;
+
+          const check = await this.checkPageLoggedIn(page);
+          if (check.loggedIn) {
+            await sleep(1500);
+            this.webQrState = {
+              active: false,
+              status: 'LOGGED_IN',
+              message: `扫码登录成功${check.nickname ? `（${check.nickname}）` : ''}，登录态已保存！`,
+              qrImageDataUrl: null,
+              nickname: check.nickname,
+              updatedAt: nowIso(),
+            };
+            onProgress?.(this.webQrState.message);
+            onSuccess?.(check.nickname);
+            return;
+          }
+
+          // 若遇到验证码/风控拦截提示用户改用 Cookie 导入（绝不自动绕过验证码）
+          const gate = await this.checkAuthOrCaptchaGate(page);
+          if (gate.blocked && gate.reason?.includes('滑块')) {
+            const shot = await this.captureLoginQrDataUrl(page);
+            this.webQrState = {
+              active: true,
+              status: 'WAITING_SCAN',
+              message: '检测到平台安全验证，建议切换至「导入 Cookie」页签从本地电脑同步登录态',
+              qrImageDataUrl: shot || this.webQrState.qrImageDataUrl,
+              updatedAt: nowIso(),
+            };
+            lastShotAt = Date.now();
+            continue;
+          }
+
+          // 每 8 秒刷新一次二维码截屏，如二维码提示过期则点击刷新图标
+          if (Date.now() - lastShotAt >= 8000) {
+            try {
+              const expired = await page.evaluate(() => {
+                const modalTxt =
+                  document.querySelector('.login-container, .login-modal')?.textContent || '';
+                if (modalTxt.includes('已过期') || modalTxt.includes('失效')) {
+                  const refreshBtn = document.querySelector(
+                    '.login-container .refresh, .login-modal .refresh, [class*="qrcode"] [class*="refresh"]'
+                  ) as HTMLElement | null;
+                  refreshBtn?.click();
+                  return true;
+                }
+                return false;
+              });
+              if (expired) await sleep(1200);
+            } catch {
+              // ignore
+            }
+            const nextQr = await this.captureLoginQrDataUrl(page);
+            if (nextQr) {
+              this.webQrState = {
+                ...this.webQrState,
+                qrImageDataUrl: nextQr,
+                updatedAt: nowIso(),
+              };
+            }
+            lastShotAt = Date.now();
+          }
+        }
+
+        if (this.qrCancelRequested) {
+          this.webQrState = {
+            active: false,
+            status: 'CANCELLED',
+            message: '已取消网页扫码登录',
+            qrImageDataUrl: null,
+            updatedAt: nowIso(),
+          };
+        } else {
+          this.webQrState = {
+            active: false,
+            status: 'FAILED',
+            message: '二维码等待超时，请重新点击获取二维码或改用导入 Cookie',
+            qrImageDataUrl: null,
+            updatedAt: nowIso(),
+          };
+        }
+      } catch (err) {
+        this.webQrState = {
+          active: false,
+          status: 'FAILED',
+          message: `获取登录二维码失败：${err instanceof Error ? err.message : String(err)}`,
+          qrImageDataUrl: null,
+          updatedAt: nowIso(),
+        };
+      } finally {
+        if (context) {
+          await context.close().catch(() => {});
+        }
+        browserBusy = false;
+      }
+    })();
+
+    return { ok: true, message: '已开始获取小红书登录二维码，请稍候 3–5 秒...' };
+  }
+
+  /**
+   * 导出当前本地 browser-profile 中的小红书登录态 Cookie（用于本地登录后一键迁移到云服务器）
+   */
+  async exportSessionCookies(): Promise<{
+    ok: boolean;
+    message?: string;
+    cookieCount?: number;
+    exportedAt?: string;
+    cookies?: Cookie[];
+  }> {
+    if (browserBusy) {
+      return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
+    }
+    browserBusy = true;
+    let context: BrowserContext | null = null;
+    try {
+      context = await this.launchContext(false, true);
+      const state = await context.storageState();
+      const xhsCookies = (state.cookies || []).filter((c) => {
+        const d = (c.domain || '').toLowerCase();
+        return d.includes('xiaohongshu.com') || d.includes('xhscdn.com');
+      });
+      if (xhsCookies.length === 0) {
+        return {
+          ok: false,
+          message: '当前尚未检测到小红书登录 Cookie，请先完成一次扫码登录',
+        };
+      }
+      return {
+        ok: true,
+        cookieCount: xhsCookies.length,
+        exportedAt: nowIso(),
+        cookies: xhsCookies,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `导出 Cookie 失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      if (context) {
+        await context.close().catch(() => {});
+      }
+      browserBusy = false;
+    }
+  }
+
+  /**
+   * 导入小红书登录态 Cookie 到当前环境 storage/browser-profile 并立即验证登录态
+   */
+  async importSessionCookies(rawInput: string): Promise<{
+    ok: boolean;
+    loggedIn?: boolean;
+    nickname?: string;
+    cookieCount?: number;
+    message: string;
+  }> {
+    const cookies = parseImportedCookiesInput(rawInput);
+    if (cookies.length === 0) {
+      return {
+        ok: false,
+        message: '未能解析到有效的小红书 Cookie，请粘贴本系统导出的 JSON 或浏览器 Cookie 字符串',
+      };
+    }
+    if (browserBusy) {
+      return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
+    }
+    browserBusy = true;
+    let context: BrowserContext | null = null;
+    try {
+      context = await this.launchContext(false, true);
+      await context.addCookies(cookies);
+      const page = context.pages()[0] || (await context.newPage());
+      await page.goto('https://www.xiaohongshu.com/explore', {
+        waitUntil: 'domcontentloaded',
+        timeout: 35_000,
+      });
+      await sleep(2200);
+      const check = await this.checkPageLoggedIn(page);
+      return {
+        ok: true,
+        loggedIn: check.loggedIn,
+        nickname: check.nickname,
+        cookieCount: cookies.length,
+        message: check.loggedIn
+          ? `已成功导入 ${cookies.length} 条 Cookie 并验证登录有效${check.nickname ? `（${check.nickname}）` : ''}！`
+          : `已写入 ${cookies.length} 条 Cookie，但页面暂未识别为已登录（可能 Cookie 已过期或需先在本地刷新）`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `导入 Cookie 失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      if (context) {
+        await context.close().catch(() => {});
+      }
+      browserBusy = false;
+    }
   }
 
   /**

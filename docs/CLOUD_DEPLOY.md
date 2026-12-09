@@ -1,0 +1,170 @@
+# 云端服务器部署指南（24 小时后台挂机）
+
+本系统同时保留 **Windows 本地双击运行** 与 **Linux 云服务器 24 小时挂机** 两种运行模式，共用同一套代码：
+- **本地 Windows**：不配置 `.env`，双击 `启动监控系统.bat` 依然零密码直达 `http://localhost:3000` 并弹出本机 Chrome。
+- **云端 Linux**：自动启用无头模式（Headless）、控制台访问密码保护（`WEB_PASSWORD`）、网页实时扫码与 Cookie 导出/导入同步、以及公网推送直达链接（`PUBLIC_URL`）。
+
+---
+
+## 服务器配置建议
+
+- **最低配置**：`2 核 2G` 以上（推荐 `2 核 4G`，例如腾讯云轻量应用服务器 Ubuntu 24.04 LTS）
+- **磁盘空间**：建议剩余 `>= 5GB`（用于依赖、无头 Chromium 及长期备份的图片库）
+- **多服务共存**：一键安装脚本会将 Node.js 24 隔离安装至 `/opt/xhs-monitor-node`，**不会覆盖系统已有 Node 版本**，且 `systemd` 服务默认配置 `MemoryMax=1536M` 与 `KillMode=control-group`，可与 OpenClaw 或其他面板安全共存。
+
+---
+
+## 方案一（推荐）：Ubuntu 24.04 一键脚本部署
+
+适合 **腾讯云轻量应用服务器 / 阿里云 / 任意 Ubuntu 22.04 & 24.04 云主机**。
+
+### 第 1 步：放行云服务器防火墙端口
+
+1. 登录你的云服务器控制台（例如腾讯云轻量应用服务器 → 进入实例详情 → 点击左侧 **「防火墙」**）。
+2. 点击 **「添加规则」**：
+   - 应用类型：`自定义`
+   - 协议：`TCP`
+   - 端口：`3000`（如端口已被其他服务占用，可改用 `3001`）
+   - 策略：`允许`
+   - 备注：`小红书监控系统`
+
+### 第 2 步：登录服务器并拉取代码
+
+点击云控制台右上角的 **「登录」**（Web 终端 / OrcaTerm），或用本地终端 `ssh ubuntu@<你的服务器公网IP>` 登录后执行：
+
+```bash
+git clone https://github.com/<你的用户名>/<你的仓库名>.git ~/xhs-account-monitor
+cd ~/xhs-account-monitor
+```
+
+> 若你的仓库目前是私有仓库，或希望直接从本机上传代码，也可以使用 SFTP 工具（如 FinalShell / WinSCP）直接将项目文件夹上传到服务器 `~/xhs-account-monitor`（无需上传 `node_modules/`）。
+
+### 第 3 步：运行一键部署脚本
+
+```bash
+bash deploy/install-ubuntu.sh
+```
+
+脚本会自动完成以下全部工作（全程约 2–4 分钟）：
+1. 安装中文字体与 `Asia/Shanghai` 时区；
+2. 检测系统 Node 版本，若不足 `v24`，自动通过国内镜像隔离安装 Node 24 到 `/opt/xhs-monitor-node`；
+3. 通过国内镜像安装项目依赖及适配的原生 Playwright Chromium（避开 Ubuntu 24.04 Snap Chromium 权限限制）；
+4. 检查 `3000` 端口是否被占用，引导设置端口与 **控制台公网访问密码 (`WEB_PASSWORD`)**（留空则自动生成 12 位随机密码并写入 `.env`）；
+5. 注册并启动 `systemd` 后台服务（开机自启 + 异常自动拉起 + 内存上限 1.5GB）。
+
+部署完成后，终端会打印你的访问地址与随机密码，浏览器打开 `http://<你的服务器公网IP>:3000` 输入密码即可进入 Linear 控制台！
+
+---
+
+## 方案二：Docker Compose 通用部署
+
+适合已安装 Docker 的任意 Linux 服务器：
+
+```bash
+# 1. 拉取代码并进入目录
+git clone https://github.com/<你的用户名>/<你的仓库名>.git ~/xhs-account-monitor
+cd ~/xhs-account-monitor
+
+# 2. 创建私有环境变量文件
+cp .env.example .env
+nano .env
+```
+
+在 `.env` 中重点修改以下三项（其余保持默认即可）：
+
+```env
+PORT=3000
+WEB_PASSWORD=请设置一个强密码
+PUBLIC_URL=http://<你的服务器公网IP>:3000
+```
+
+保存后构建并后台启动：
+
+```bash
+docker compose up -d --build
+```
+
+查看运行日志与健康状态：
+
+```bash
+docker compose ps
+docker compose logs -f
+```
+
+> 海外服务器构建时，可将 `docker-compose.yml` 中的 `APT_MIRROR: mirrors.aliyun.com` 改为空字符串 `""`。
+
+---
+
+## 云端小红书登录（双方式，无需桌面）
+
+登录控制台后，支持两种方式为云服务器注入小红书空白号（小号）登录态：
+
+### 方式 A：控制台直接「网页扫码」
+1. 点击左下角 **「扫码登录」**（或在「设置 → 登录态同步」点击 **「网页扫码」**）。
+2. 后台无头浏览器会自动抓取小红书实时登录二维码并显示在弹窗中。
+3. 使用手机小红书（空白小号）扫描二维码并在手机确认即可自动保存登录态。
+
+### 方式 B：从本地 Windows 导出 Cookie 一键导入（最稳、最抗云端风控）
+如果云服务器机房 IP 首次扫码触发平台滑块验证，推荐直接使用本地导出同步：
+1. 在你**本地 Windows 电脑**启动本地控制台（`http://localhost:3000`），确认本地已完成过扫码登录。
+2. 进入本地控制台 **「设置 → 通知与浏览器 → 登录态同步」**，点击 **「导出 Cookie」**（会自动下载 JSON 文件并复制到剪贴板）。
+3. 打开**云端控制台**，进入 **「设置 → 登录态同步」**，点击 **「导入 Cookie」**，粘贴刚才复制的 JSON 内容并点击 **「导入并验证」**。
+4. 看到提示登录态验证成功，即可在设置页填写目标主页链接并保存，立即开始 24 小时云端监控！
+
+---
+
+## 可选：迁移本地已有历史数据库与照片
+
+如果你已经在本地 Windows 跑了一段时间，想把本地历史记录无损迁移到云端：
+
+1. 先暂停云端服务：
+   ```bash
+   sudo systemctl stop xhs-monitor
+   # Docker 部署则执行: docker compose stop
+   ```
+2. 将本地项目的以下文件/目录上传覆盖到云端对应目录：
+   - `config/config.local.json`（监控目标、Bark Key、QQ 邮箱等配置；注意云端会自动忽略其中的 Windows `chromeExecutablePath` 并应用 `.env` 中的 `PUBLIC_URL`）
+   - `storage/database/monitor.db`（历史数据库）
+   - `storage/photos/`（已备份的头像与作品原图）
+3. 恢复权限并重启服务：
+   ```bash
+   sudo chown -R $USER:$USER ~/xhs-account-monitor/config ~/xhs-account-monitor/storage
+   sudo systemctl start xhs-monitor
+   ```
+
+---
+
+## 日常运维与升级命令
+
+### systemd 部署常用命令
+
+```bash
+# 查看运行状态与内存占用
+sudo systemctl status xhs-monitor
+
+# 实时查看监控日志
+sudo journalctl -u xhs-monitor -f
+
+# 修改 .env（如改密码/端口）后重启生效
+nano ~/xhs-account-monitor/.env
+sudo systemctl restart xhs-monitor
+
+# 拉取最新代码并升级
+cd ~/xhs-account-monitor
+git pull
+sudo systemctl restart xhs-monitor
+```
+
+### Docker Compose 常用命令
+
+```bash
+cd ~/xhs-account-monitor
+git pull
+docker compose up -d --build
+docker compose logs -f --tail=100
+```
+
+### 安全提醒
+
+- **务必设置 `WEB_PASSWORD`**：公网裸 IP 随时可能被扫描器探测，设置密码后接口与静态备份图片均受登录态 Cookie 保护，且自带每 IP 10 分钟内 10 次失败自动锁定保护。
+- **切勿提交 `.env`**：`.env` 已被 `.gitignore` 忽略，包含你的公网密码与部署信息，请仅保存在服务器本地。

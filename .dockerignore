@@ -1,0 +1,17 @@
+node_modules
+.git
+.gitignore
+.playwright-browsers
+.env
+.env.local
+config/config.local.json
+storage/database/*.db
+storage/database/*.db-shm
+storage/database/*.db-wal
+storage/photos/*/*
+storage/logs/*.jsonl
+storage/reports/*.md
+storage/reports/*.json
+storage/browser-profile/*
+docs/images
+*.bat

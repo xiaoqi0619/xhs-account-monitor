@@ -1,6 +1,6 @@
 # 小红书监控系统 (XHS Account Monitor v2.0)
 
-> **平台支持**：目前仅完整适配并在 **Windows 10 / 11** 上实机验证，**macOS / Linux 暂未适配**。
+> **平台支持**：完整支持 **Windows 10 / 11 本地双击运行** 与 **Linux 云服务器 24 小时部署（Ubuntu 24.04 一键脚本 / Docker Compose）**；macOS 暂未实机验证。
 
 只需使用一个**空白号（小号）**扫码登录，**无需关注目标账号、不产生任何点赞/评论/收藏等互动行为**，即可对目标小红书账号进行**悄无声息的只读静默监控**——涵盖 **本地全量存档、三态分层巡检、删帖/改文/新评时间对比、IP 与资料变更追踪、次日 0 点「昨天 HH:mm」精确时间对照汇总**，配套 Linear 极简风格本地 Web 控制台与 Bark / QQ 邮箱双通道提醒。
 
@@ -79,8 +79,9 @@
    - 利用小红书跨过零点后会将前一天内容显示为精确 **`昨天 HH:mm`**（及 `编辑于 昨天 HH:mm`）的机制，每天自动复核前一天所有新内容，将精确时间永久锁定至本地数据库，并与当天首次捕获时间对照输出 Markdown / JSON 日报至 `storage/reports/`。
    - 控制台顶部支持一键查看 **「当天汇总」**。
 
-6. **Linear 风格本地 Web 控制台 + 双通道消息推送**
-   - 本地访问 `http://localhost:3000`，支持明暗主题切换、独立实时倒计时卡片、作品详情抽屉、原图灯箱预览与快捷键（`1–5` 切换视图、`/` 搜索、`Esc` 关闭弹窗）。
+6. **Linear 风格 Web 控制台 + 双通道消息推送 + 本地/云端双模运行**
+   - **本地模式**：双击启动零配置访问 `http://localhost:3000`，支持明暗主题切换、独立实时倒计时卡片、作品详情抽屉、原图灯箱预览与快捷键（`1–5` 切换视图、`/` 搜索、`Esc` 关闭弹窗）。
+   - **云端 24 小时模式**：支持可选公网访问密码锁（`WEB_PASSWORD`）、纯 HTTP IPv4 访问兼容、**网页实时扫码登录 + 本地 Cookie 一键导出/导入同步**、以及通知直达公网链接（`PUBLIC_URL`），附带 Ubuntu 24.04 一键部署脚本与 Docker Compose 配置。
    - 支持 **Bark（iOS 推送）** 与 **QQ 邮箱（原生 SMTPS `smtp.qq.com:465`，零额外依赖）** 双通道提醒，可同时开启或单独使用，并在设置页提供一键测试按钮。
 
 ---
@@ -92,17 +93,20 @@ xhs-account-monitor/
 ├── config/
 │   ├── config.example.json       # 公开配置模板
 │   └── config.local.json         # 本地私有配置（含目标链接、Bark Key、QQ 授权码，已被 .gitignore 忽略）
+├── deploy/
+│   └── install-ubuntu.sh         # Ubuntu 24.04 LTS 一键部署脚本（独立 Node 24 + systemd 守护）
 ├── docs/
 │   ├── ARCHITECTURE.md           # 分层调度、多账号隔离、时间对比与数据流架构说明
+│   ├── CLOUD_DEPLOY.md           # 云服务器 24 小时部署指南（Ubuntu 一键脚本 / Docker / Cookie 同步）
 │   └── images/                   # Web 控制台界面效果图
 ├── scripts/
 │   ├── login.ts                  # 独立弹出浏览器扫码登录小红书
 │   ├── run-reconcile.ts          # 手动触发指定日期的次日 0 点核对与汇总
-│   └── self-test.ts              # 离线全链路自动化自检测试套件（7 大场景）
+│   └── self-test.ts              # 离线全链路自动化自检测试套件（8 大场景）
 ├── src/
-│   ├── main.ts                   # 服务主入口
+│   ├── main.ts                   # 服务主入口（自动加载 .env 与云端/本地模式识别）
 │   ├── collector/
-│   │   └── xhs-collector.ts      # Playwright 采集器（API 拦截 + SSR 状态 + DOM 时间三合一）
+│   │   └── xhs-collector.ts      # Playwright 采集器（API 拦截 + SSR 状态 + DOM 时间 + 网页扫码/Cookie 同步）
 │   ├── engine/
 │   │   ├── diff-engine.ts        # 首次全量建档 & 删改/评论/头像/IP/资料对比引擎
 │   │   ├── reconciler.ts         # 次日 0 点「昨天 HH:mm」核对与每日汇总引擎
@@ -114,21 +118,26 @@ xhs-account-monitor/
 │   ├── shared/
 │   │   ├── paths.ts              # 统一目录路径管理
 │   │   ├── types.ts              # 全局 TypeScript 类型定义
-│   │   └── utils.ts              # 配置读写、时间解析、图片去重与数据清洗工具
+│   │   └── utils.ts              # 配置读写、环境变量加载、时间解析、图片去重与数据清洗工具
 │   ├── storage/
 │   │   ├── database.ts           # 基于 Node 24 内置 node:sqlite 的多账号隔离持久化层
 │   │   └── file-store.ts         # 本地图片归档、图文 JSON 备份、JSONL 流水与日报输出
 │   └── web/
-│       ├── server.ts             # Hono 本地 Web API 与静态图片服务
-│       └── ui.ts                 # Linear 风格本地可视化管理控制台
+│       ├── auth.ts               # 可选云端访问密码鉴权中间件与 Linear 风格登录页
+│       ├── server.ts             # Hono Web API、健康检查、扫码/Cookie 接口与静态图片服务
+│       └── ui.ts                 # Linear 风格可视化管理控制台
 ├── storage/                      # 本地数据目录（仅保留 .gitkeep 骨架，真实数据均被 .gitignore 忽略）
 │   ├── browser-profile/          # 独立 Chrome 登录态缓存
 │   ├── database/                 # SQLite 本地数据库 (monitor.db)
 │   ├── logs/                     # 每日事件、对比、IP 与资料变更 JSONL 流水
 │   ├── photos/                   # 永久备份的高清图片库（avatars / notes / comments）
 │   └── reports/                  # 每日汇总与时间核对报告 (.md / .json)
+├── .dockerignore                 # Docker 构建忽略规则
+├── .env.example                  # 云端部署环境变量模板
 ├── .gitattributes                # 跨平台换行符规范
-├── .gitignore                    # Git 忽略规则（严格排除依赖、隐私配置与本地抓取数据）
+├── .gitignore                    # Git 忽略规则（严格排除依赖、隐私配置、.env 与本地抓取数据）
+├── Dockerfile                    # Linux 容器化镜像（Node 24 + 原生 Chromium + 中文字体）
+├── docker-compose.yml            # Docker Compose 一键启动配置
 ├── LICENSE                       # MIT 开源许可证
 ├── package.json                  # 项目脚本与依赖定义
 ├── tsconfig.json                 # TypeScript 严格类型检查配置
@@ -138,10 +147,10 @@ xhs-account-monitor/
 
 ---
 
-## 快速开始（懒人一步到位）
+## 快速开始 · 本地 Windows（懒人一步到位）
 
 ### 环境要求
-- **操作系统**：**Windows 10 / 11**（macOS / Linux 暂未适配）
+- **操作系统**：**Windows 10 / 11**（如需在 Linux 服务器 24 小时挂机，请直接跳至下方 **[云端服务器部署](#云端服务器部署24-小时挂机)**）
 - **Node.js `v24+`**（使用原生 TypeScript 执行与内置 `node:sqlite`，**必须 v24 及以上版本**）
 - **浏览器**：本机已安装 **Google Chrome**（或 Windows 自带的 Microsoft Edge，系统会自动识别路径，**无需额外下载 Playwright 浏览器内核**）
 
@@ -206,6 +215,28 @@ xhs-account-monitor/
 
 ---
 
+## 云端服务器部署（24 小时挂机）
+
+如果你希望关机也能 24 小时持续监控，可将本项目直接部署到 **Ubuntu 24.04 / Debian Linux 云服务器**（支持腾讯云轻量应用服务器、阿里云及任意 Docker 主机），**无需桌面环境**：
+
+1. **Ubuntu 24.04 一键部署（推荐，支持与 OpenClaw 等已有服务安全共存）**：
+   - 在云控制台防火墙放行 `TCP 3000` 端口；
+   - SSH 登录服务器拉取代码后执行一键脚本：
+     ```bash
+     bash deploy/install-ubuntu.sh
+     ```
+   - 脚本会自动隔离安装 Node 24（不覆盖系统 Node）、配置原生无头 Chromium、生成公网访问密码并注册 `systemd` 后台守护。
+2. **Docker Compose 部署**：
+   ```bash
+   cp .env.example .env   # 填写 WEB_PASSWORD 与 PUBLIC_URL
+   docker compose up -d --build
+   ```
+3. **云端小红书登录**：登录公网控制台后，可直接点击 **「网页扫码」**，或在本地 Windows 控制台点击 **「设置 → 导出 Cookie」** 再粘贴导入到云端。
+
+> 完整图文步骤（防火墙设置、Cookie 同步、本地数据库迁移与运维命令）请查看 **[docs/CLOUD_DEPLOY.md](docs/CLOUD_DEPLOY.md)**。
+
+---
+
 ## 常用命令
 
 | 命令 | 说明 |
@@ -214,7 +245,7 @@ xhs-account-monitor/
 | `npm run dev` | 开发模式（监听源码变更自动重启） |
 | `npm run login` | 打开独立浏览器窗口扫码登录小红书 |
 | `npm run reconcile` | 手动触发昨天内容的「昨天 HH:mm」核对与每日汇总 |
-| `npm test` | 运行离线全链路自检测试（7 大核心场景） |
+| `npm test` | 运行离线全链路自检测试（8 大核心场景，含云端鉴权与 Cookie 解析） |
 | `npm run typecheck` | 运行 TypeScript 严格类型检查 |
 
 ---

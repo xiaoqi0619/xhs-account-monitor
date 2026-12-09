@@ -1315,6 +1315,43 @@ export function renderDashboardHtml(): string {
     .dialog-title { font-size: 14.5px; font-weight: 600; }
     .dialog-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+    .cloud-dialog-box { width: min(480px, 100%); }
+    .qr-stage {
+      min-height: 240px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 14px;
+      text-align: center;
+    }
+    .qr-stage img {
+      max-width: 100%;
+      max-height: 290px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      object-fit: contain;
+    }
+    .cookie-textarea {
+      width: 100%;
+      min-height: 150px;
+      padding: 10px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      resize: vertical;
+      outline: none;
+    }
+    .cookie-textarea:focus { border-color: var(--accent); }
 
     /* Lightbox */
     .lightbox-mask {
@@ -1502,6 +1539,9 @@ export function renderDashboardHtml(): string {
           </button>
           <button type="button" class="btn btn-icon" id="themeToggleBtn" onclick="toggleTheme()" aria-label="切换明暗主题" title="切换明暗主题">
             <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button type="button" class="btn btn-icon hidden" id="logoutBtn" onclick="logoutDashboard()" aria-label="退出登录" title="退出登录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           </button>
         </div>
       </div>
@@ -1967,6 +2007,28 @@ export function renderDashboardHtml(): string {
                   <input id="cfg_qqMailAuthCode" type="password" autocomplete="off" class="input mono" placeholder="16 位 SMTP 授权码" />
                 </div>
                 <div class="settings-row">
+                  <label class="settings-label" for="cfg_publicBaseUrl">
+                    <span>外部访问地址</span>
+                    <span class="info-tip" tabindex="0" data-tip="云端部署时选填（如 http://服务器IP:3000），Bark 与 QQ 邮箱通知中的直达链接将使用此地址；本地运行留空即可">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <input id="cfg_publicBaseUrl" class="input mono" placeholder="云端选填，如 http://服务器IP:3000" />
+                </div>
+                <div class="settings-row">
+                  <span class="settings-label">
+                    <span>登录态同步</span>
+                    <span class="info-tip" tabindex="0" data-tip="云服务器无桌面时可直接网页扫码，或在本地电脑扫码后导出 Cookie 粘贴到云端">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </span>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn" onclick="openCloudLoginModal('qr', true)">网页扫码</button>
+                    <button type="button" class="btn" id="exportCookieBtn" onclick="exportCookies()">导出 Cookie</button>
+                    <button type="button" class="btn" onclick="openCloudLoginModal('cookie')">导入 Cookie</button>
+                  </div>
+                </div>
+                <div class="settings-row">
                   <label class="settings-label" for="cfg_headless">浏览器显示</label>
                   <select id="cfg_headless" class="select">
                     <option value="true">后台隐藏运行</option>
@@ -2016,6 +2078,39 @@ export function renderDashboardHtml(): string {
     </div>
   </div>
 
+  <!-- Cloud Web QR Login & Cookie Sync Modal -->
+  <div id="cloudLoginModal" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cloudLoginTitle" onclick="if(event.target===this)closeCloudLoginModal()">
+    <div class="dialog-box cloud-dialog-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div class="dialog-title" id="cloudLoginTitle">小红书登录</div>
+        <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudLoginModal()" aria-label="关闭登录窗口">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="segmented" id="cloudLoginTabs">
+        <button type="button" class="seg-btn active" data-cltab="qr" onclick="switchCloudLoginTab('qr')">网页扫码</button>
+        <button type="button" class="seg-btn" data-cltab="cookie" onclick="switchCloudLoginTab('cookie')">导入 Cookie</button>
+      </div>
+      <div id="cloudLoginQrPane" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="qr-stage">
+          <img id="qrPreviewImg" class="hidden" src="" alt="小红书登录二维码" />
+          <div id="qrStatusText" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">点击下方按钮获取登录二维码</div>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
+          <button type="button" class="btn btn-primary" id="startQrBtn" onclick="startWebQrLogin()">获取二维码</button>
+        </div>
+      </div>
+      <div id="cloudLoginCookiePane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <textarea id="cookieImportInput" class="cookie-textarea" aria-label="Cookie 内容" placeholder="粘贴本系统导出的 Cookie JSON，或浏览器请求头 Cookie 字符串..."></textarea>
+        <div class="dialog-actions">
+          <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
+          <button type="button" class="btn btn-primary" id="importCookieBtn" onclick="importCookies()">导入并验证</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Full-screen Lightbox -->
   <div id="lightbox" class="lightbox-mask hidden" role="dialog" aria-modal="true" aria-label="图片预览" onclick="if(event.target===this)closeLightbox()">
     <div class="lightbox-bar">
@@ -2048,6 +2143,8 @@ export function renderDashboardHtml(): string {
     let activeNoteFilter = 'ALL';
     let cachedNotes = [];
     let lightboxImages = [];
+    let cloudLoginPollTimer = null;
+    let cloudLoginTab = 'qr';
     let lightboxIndex = 0;
     let lightboxRegistry = {};
     let lightboxGroupSeq = 0;
@@ -2358,10 +2455,17 @@ export function renderDashboardHtml(): string {
 
     async function loadOverview() {
       try {
-        const res = await fetch('/api/overview').then(function(r) { return r.json(); });
+        const resp = await fetch('/api/overview');
+        if (resp.status === 401) {
+          location.replace('/login');
+          return;
+        }
+        const res = await resp.json();
         if (!res.ok) return;
         currentState = res;
         const st = res.status;
+        const logoutBtn = document.getElementById('logoutBtn');
+        if (logoutBtn) logoutBtn.classList.toggle('hidden', !st.authEnabled);
         if (st && st.serverNow) {
           const srvMs = Date.parse(st.serverNow);
           if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();
@@ -2593,6 +2697,7 @@ export function renderDashboardHtml(): string {
           document.getElementById('cfg_barkKey').value = cfg.barkKey || '';
           document.getElementById('cfg_qqMailUser').value = cfg.qqMailUser || '';
           document.getElementById('cfg_qqMailAuthCode').value = cfg.qqMailAuthCode || '';
+          document.getElementById('cfg_publicBaseUrl').value = cfg.publicBaseUrl || '';
           document.getElementById('cfg_chromeExecutablePath').value = cfg.chromeExecutablePath || '';
           document.getElementById('cfg_headless').value = String(cfg.headless !== false);
           urlEl.dataset.loaded = '1';
@@ -3046,9 +3151,32 @@ export function renderDashboardHtml(): string {
       document.getElementById('noteDrawer').classList.add('hidden');
     }
 
-    function copyText(text) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function() { showToast('已复制 ' + text, 'ok'); });
+    function copyText(text, customToast) {
+      const done = function() {
+        showToast(customToast || ('已复制 ' + text), 'ok');
+      };
+      const fallbackCopy = function() {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          ta.style.top = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) done();
+          return ok;
+        } catch (e) {
+          return false;
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(fallbackCopy);
+      } else {
+        fallbackCopy();
       }
     }
 
@@ -3142,9 +3270,191 @@ export function renderDashboardHtml(): string {
     }
 
     async function openLogin() {
+      if (currentState && currentState.status && currentState.status.isHeadlessServer) {
+        openCloudLoginModal('qr', true);
+        return;
+      }
       const res = await fetch('/api/actions/login', { method: 'POST' }).then(function(r) { return r.json(); });
-      showToast(res.message || '正在打开登录窗口', 'ok');
+      if (res.mode === 'web_qr') {
+        openCloudLoginModal('qr', false);
+        startWebQrPolling();
+        return;
+      }
+      showToast(res.message || '正在打开登录窗口', res.ok === false ? 'danger' : 'ok');
       loadOverview();
+    }
+
+    function openCloudLoginModal(tab, autoStartQr) {
+      document.getElementById('cloudLoginModal').classList.remove('hidden');
+      switchCloudLoginTab(tab || 'qr');
+      if ((tab || 'qr') === 'qr' && autoStartQr) {
+        startWebQrLogin();
+      }
+    }
+
+    function switchCloudLoginTab(tab) {
+      cloudLoginTab = tab === 'cookie' ? 'cookie' : 'qr';
+      document.querySelectorAll('#cloudLoginTabs .seg-btn').forEach(function(b) {
+        b.classList.toggle('active', b.getAttribute('data-cltab') === cloudLoginTab);
+      });
+      document.getElementById('cloudLoginQrPane').classList.toggle('hidden', cloudLoginTab !== 'qr');
+      document.getElementById('cloudLoginCookiePane').classList.toggle('hidden', cloudLoginTab !== 'cookie');
+    }
+
+    function stopWebQrPolling() {
+      if (cloudLoginPollTimer) {
+        clearInterval(cloudLoginPollTimer);
+        cloudLoginPollTimer = null;
+      }
+    }
+
+    function closeCloudLoginModal() {
+      const wasActive = Boolean(cloudLoginPollTimer);
+      stopWebQrPolling();
+      document.getElementById('cloudLoginModal').classList.add('hidden');
+      if (wasActive) {
+        fetch('/api/actions/login-qr/cancel', { method: 'POST' }).catch(function() {});
+      }
+    }
+
+    function renderWebQrState(st) {
+      if (!st) return;
+      const img = document.getElementById('qrPreviewImg');
+      const txt = document.getElementById('qrStatusText');
+      const btn = document.getElementById('startQrBtn');
+      if (txt) txt.textContent = st.message || '';
+      if (img) {
+        if (st.qrImageDataUrl) {
+          img.src = st.qrImageDataUrl;
+          img.classList.remove('hidden');
+        } else {
+          img.classList.add('hidden');
+        }
+      }
+      if (btn) {
+        btn.disabled = Boolean(st.active);
+        btn.textContent = st.active ? '等待扫码...' : (st.qrImageDataUrl ? '刷新二维码' : '获取二维码');
+      }
+      if (st.status === 'LOGGED_IN') {
+        stopWebQrPolling();
+        showToast(st.message || '小红书登录成功', 'ok');
+        setTimeout(function() {
+          document.getElementById('cloudLoginModal').classList.add('hidden');
+          loadOverview();
+        }, 700);
+      } else if (!st.active && (st.status === 'FAILED' || st.status === 'CANCELLED')) {
+        stopWebQrPolling();
+      }
+    }
+
+    async function pollWebQrStatus() {
+      try {
+        const res = await fetch('/api/actions/login-qr/status').then(function(r) { return r.json(); });
+        if (res && res.ok && res.state) {
+          renderWebQrState(res.state);
+        }
+      } catch (e) {
+        // ignore transient error
+      }
+    }
+
+    function startWebQrPolling() {
+      stopWebQrPolling();
+      pollWebQrStatus();
+      cloudLoginPollTimer = setInterval(pollWebQrStatus, 1800);
+    }
+
+    async function startWebQrLogin() {
+      const btn = document.getElementById('startQrBtn');
+      const txt = document.getElementById('qrStatusText');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '获取中...';
+      }
+      if (txt) txt.textContent = '正在后台打开小红书登录页获取二维码，请稍候...';
+      try {
+        const res = await fetch('/api/actions/login-qr/start', { method: 'POST' }).then(function(r) { return r.json(); });
+        if (!res.ok) {
+          showToast(res.message || '获取二维码失败', 'danger');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '获取二维码';
+          }
+          if (txt) txt.textContent = res.message || '获取二维码失败';
+          return;
+        }
+        startWebQrPolling();
+      } catch (e) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '获取二维码';
+        }
+        showToast('请求失败，请重试', 'danger');
+      }
+    }
+
+    async function exportCookies() {
+      const btn = document.getElementById('exportCookieBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/actions/cookies/export').then(function(r) { return r.json(); });
+        if (!res.ok || !res.cookies) {
+          showToast(res.message || '导出 Cookie 失败', 'danger');
+          return;
+        }
+        const jsonText = JSON.stringify({ exportedAt: res.exportedAt, cookies: res.cookies }, null, 2);
+        const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const d = new Date();
+        const pad = function(n) { return String(n).padStart(2, '0'); };
+        a.href = url;
+        a.download = 'xhs-cookies-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+        copyText(jsonText, '已下载并复制 ' + (res.cookieCount || res.cookies.length) + ' 条 Cookie');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function importCookies() {
+      const inputEl = document.getElementById('cookieImportInput');
+      const raw = (inputEl && inputEl.value || '').trim();
+      if (!raw) {
+        showToast('请先粘贴 Cookie 内容', 'warn');
+        return;
+      }
+      const btn = document.getElementById('importCookieBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '验证中...';
+      }
+      try {
+        const res = await fetch('/api/actions/cookies/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cookiesText: raw })
+        }).then(function(r) { return r.json(); });
+        showToast(res.message || (res.ok ? 'Cookie 已导入' : '导入失败'), res.ok ? (res.loggedIn ? 'ok' : 'warn') : 'danger');
+        if (res.ok && res.loggedIn) {
+          if (inputEl) inputEl.value = '';
+          closeCloudLoginModal();
+          loadOverview();
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '导入并验证';
+        }
+      }
+    }
+
+    async function logoutDashboard() {
+      await fetch('/api/auth/logout', { method: 'POST' }).catch(function() {});
+      location.replace('/login');
     }
 
     async function handleSaveSettingsClick() {
@@ -3185,6 +3495,7 @@ export function renderDashboardHtml(): string {
           barkKey: document.getElementById('cfg_barkKey').value.trim(),
           qqMailUser: document.getElementById('cfg_qqMailUser').value.trim(),
           qqMailAuthCode: document.getElementById('cfg_qqMailAuthCode').value.trim(),
+          publicBaseUrl: document.getElementById('cfg_publicBaseUrl').value.trim(),
           chromeExecutablePath: document.getElementById('cfg_chromeExecutablePath').value.trim(),
           headless: document.getElementById('cfg_headless').value === 'true'
         };
@@ -3315,6 +3626,7 @@ export function renderDashboardHtml(): string {
       if (e.key === 'Escape') {
         if (!document.getElementById('lightbox').classList.contains('hidden')) return closeLightbox();
         if (!document.getElementById('confirmDialog').classList.contains('hidden')) return closeConfirm(false);
+        if (!document.getElementById('cloudLoginModal').classList.contains('hidden')) return closeCloudLoginModal();
         if (!document.getElementById('noteDrawer').classList.contains('hidden')) return closeDrawer();
         return;
       }

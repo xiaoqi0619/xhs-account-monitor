@@ -6,13 +6,17 @@ import type {
   DailyAnalyticsReport,
   RuntimeStatus,
   SchedulerMode,
+  WebQrLoginState,
 } from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
   getLocalDateKey,
+  getWebAuthPassword,
   getYesterdayDateKey,
+  isHeadlessServerEnv,
   loadConfig,
   nowIso,
+  resolveDashboardBaseUrl,
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { appendEventLogFile } from '../storage/file-store.ts';
@@ -262,10 +266,15 @@ export class MonitorScheduler {
       lastError: this.lastError,
       totalRuns: this.totalRuns,
       lastChangesCount: this.lastChangesCount,
+      isHeadlessServer: isHeadlessServerEnv(),
+      authEnabled: Boolean(getWebAuthPassword()),
     };
   }
 
   async openInteractiveLogin(): Promise<{ ok: boolean; message: string }> {
+    if (isHeadlessServerEnv()) {
+      return this.startWebQrLogin();
+    }
     const wasPausedAuth = this.mode === 'PAUSED_AUTH';
     const res = await this.collector.openLoginSession(5, (msg) => {
       this.progressText = msg;
@@ -276,21 +285,59 @@ export class MonitorScheduler {
     return res;
   }
 
+  startWebQrLogin(): { ok: boolean; message: string } {
+    const wasPausedAuth = this.mode === 'PAUSED_AUTH';
+    return this.collector.startWebQrLogin(
+      3,
+      (msg) => {
+        this.progressText = msg;
+      },
+      () => {
+        if (wasPausedAuth && this.config.targetProfileUrl) {
+          this.resume();
+        }
+      }
+    );
+  }
+
+  getWebQrLoginState(): WebQrLoginState {
+    return this.collector.getWebQrLoginState();
+  }
+
+  cancelWebQrLogin(): void {
+    this.collector.cancelWebQrLogin();
+  }
+
+  async exportSessionCookies() {
+    return this.collector.exportSessionCookies();
+  }
+
+  async importSessionCookies(rawInput: string) {
+    const wasPausedAuth = this.mode === 'PAUSED_AUTH';
+    const res = await this.collector.importSessionCookies(rawInput);
+    if (res.ok && res.loggedIn && wasPausedAuth && this.config.targetProfileUrl) {
+      this.resume();
+    }
+    return res;
+  }
+
   async sendTestNotification(): Promise<{ ok: boolean; errors: string[] }> {
+    const baseUrl = resolveDashboardBaseUrl(this.config);
     return this.notifier.sendBarkPayload({
       title: '【小红书监控系统】Bark 推送连通成功',
       body: `当前时间：${new Date().toLocaleString('zh-CN')}，删帖对比与每日汇总通知已就绪！`,
       level: 'timeSensitive',
-      url: `http://localhost:${this.config.port}/`,
+      url: `${baseUrl}/`,
     });
   }
 
   async sendTestQqMail(): Promise<{ ok: boolean; errors: string[] }> {
+    const baseUrl = resolveDashboardBaseUrl(this.config);
     return this.notifier.sendQqMailPayload({
       title: '【小红书监控系统】QQ 邮箱推送连通成功',
       body: `当前时间：${new Date().toLocaleString('zh-CN')}，后续监控变动、删帖对比与每日汇总将同步发送到你的 QQ 邮箱！`,
       level: 'timeSensitive',
-      url: `http://localhost:${this.config.port}/`,
+      url: `${baseUrl}/`,
     });
   }
 

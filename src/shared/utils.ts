@@ -1,26 +1,119 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   ensureAllDirectories,
   EXAMPLE_CONFIG_PATH,
   LOCAL_CONFIG_PATH,
+  PROJECT_ROOT,
 } from './paths.ts';
 import type { AppConfig } from './types.ts';
 
-function detectChromePath(): string {
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    process.env.LOCALAPPDATA
-      ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`
-      : '',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-  ].filter(Boolean);
+let dotEnvLoaded = false;
+
+/**
+ * 轻量加载项目根目录 .env（零第三方依赖；已有系统环境变量优先，不覆盖）
+ */
+export function loadDotEnvOnce(envFilePath = path.join(PROJECT_ROOT, '.env')): void {
+  if (dotEnvLoaded) return;
+  dotEnvLoaded = true;
+  if (!fs.existsSync(envFilePath)) return;
+  try {
+    const raw = fs.readFileSync(envFilePath, 'utf-8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      if (process.env[key] !== undefined && process.env[key] !== '') continue;
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      process.env[key] = val;
+    }
+  } catch {
+    // ignore malformed .env
+  }
+}
+
+export function isHeadlessServerEnv(): boolean {
+  if (process.env.XHS_CLOUD_MODE === '1' || process.env.XHS_CLOUD_MODE === 'true') {
+    return true;
+  }
+  return (
+    process.platform === 'linux' &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY
+  );
+}
+
+export function getWebAuthPassword(): string {
+  loadDotEnvOnce();
+  return String(process.env.WEB_PASSWORD || process.env.XHS_ACCESS_PASSWORD || '').trim();
+}
+
+export function normalizePublicBaseUrl(raw: string | undefined): string {
+  const s = String(raw || '').trim();
+  if (!s || s.includes('在此填入')) return '';
+  if (!/^https?:\/\//i.test(s)) return '';
+  return s.replace(/\/+$/, '');
+}
+
+export function resolveDashboardBaseUrl(config: Pick<AppConfig, 'port' | 'publicBaseUrl'>): string {
+  const envPublic = normalizePublicBaseUrl(process.env.PUBLIC_URL);
+  if (envPublic) return envPublic;
+  const cfgPublic = normalizePublicBaseUrl(config.publicBaseUrl);
+  if (cfgPublic) return cfgPublic;
+  return `http://localhost:${config.port || 3000}`;
+}
+
+export function detectChromePath(): string {
+  const envChrome = String(process.env.CHROME_EXECUTABLE_PATH || '').trim();
+  if (envChrome && fs.existsSync(envChrome)) {
+    return envChrome;
+  }
+  if (process.platform === 'linux' && String(process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim()) {
+    return '';
+  }
+
+  let candidates: string[] = [];
+  if (process.platform === 'win32') {
+    candidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      process.env.LOCALAPPDATA
+        ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`
+        : '',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ].filter(Boolean);
+  } else if (process.platform === 'darwin') {
+    candidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ];
+  } else {
+    candidates = [
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/snap/bin/chromium',
+    ];
+  }
 
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
-  return 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  return process.platform === 'win32'
+    ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+    : '';
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -48,6 +141,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   timeDiffReviewThresholdMinutes: 40,
   pushDailyReportToBark: true,
   port: 3000,
+  publicBaseUrl: '',
   chromeExecutablePath: detectChromePath(),
   headless: true,
 };
@@ -116,13 +210,39 @@ export function normalizeQqMailAuthCode(raw: string | undefined): string {
 }
 
 export function loadConfig(): AppConfig {
+  loadDotEnvOnce();
   ensureAllDirectories();
+  const applyEnvOverrides = (cfg: AppConfig): AppConfig => {
+    const out = { ...cfg };
+    const envPort = Number(process.env.PORT);
+    if (Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535) {
+      out.port = envPort;
+    }
+    const envPub = normalizePublicBaseUrl(process.env.PUBLIC_URL);
+    if (envPub) {
+      out.publicBaseUrl = envPub;
+    } else {
+      out.publicBaseUrl = normalizePublicBaseUrl(out.publicBaseUrl);
+    }
+    const envChrome = String(process.env.CHROME_EXECUTABLE_PATH || '').trim();
+    if (envChrome) {
+      out.chromeExecutablePath = envChrome;
+    }
+    if (!out.chromeExecutablePath || !fs.existsSync(out.chromeExecutablePath)) {
+      out.chromeExecutablePath = detectChromePath();
+    }
+    if (isHeadlessServerEnv()) {
+      out.headless = true;
+    }
+    return out;
+  };
   if (!fs.existsSync(LOCAL_CONFIG_PATH)) {
-    fs.writeFileSync(LOCAL_CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
+    const initCfg = applyEnvOverrides({ ...DEFAULT_CONFIG });
+    fs.writeFileSync(LOCAL_CONFIG_PATH, JSON.stringify(initCfg, null, 2), 'utf-8');
     if (!fs.existsSync(EXAMPLE_CONFIG_PATH)) {
       fs.writeFileSync(EXAMPLE_CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
     }
-    return { ...DEFAULT_CONFIG };
+    return initCfg;
   }
   try {
     const raw = JSON.parse(fs.readFileSync(LOCAL_CONFIG_PATH, 'utf-8')) as Record<string, unknown>;
@@ -164,15 +284,12 @@ export function loadConfig(): AppConfig {
     if (merged.targetProfileUrl.includes('在此填入')) {
       merged.targetProfileUrl = '';
     }
-    if (!merged.chromeExecutablePath || !fs.existsSync(merged.chromeExecutablePath)) {
-      merged.chromeExecutablePath = detectChromePath();
-    }
     const parsedBark = normalizeBarkInput(merged.barkKey, merged.barkServerUrl);
     merged.barkKey = parsedBark.deviceKey;
     merged.barkServerUrl = parsedBark.serverUrl;
-    return merged;
+    return applyEnvOverrides(merged);
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return applyEnvOverrides({ ...DEFAULT_CONFIG });
   }
 }
 
@@ -214,6 +331,10 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
     Number(next.timeDiffReviewThresholdMinutes) || 40
   );
   next.nextDaySummaryTime = normalizeTimeHHMM(next.nextDaySummaryTime, '00:02');
+  next.publicBaseUrl = normalizePublicBaseUrl(next.publicBaseUrl);
+  if (isHeadlessServerEnv()) {
+    next.headless = true;
+  }
 
   ensureAllDirectories();
   fs.writeFileSync(LOCAL_CONFIG_PATH, JSON.stringify(next, null, 2), 'utf-8');

@@ -23,6 +23,7 @@
   "timeDiffReviewThresholdMinutes": 40,
   "pushDailyReportToBark": true,
   "port": 3000,
+  "publicBaseUrl": "",
   "chromeExecutablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "headless": true
 }
