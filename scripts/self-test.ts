@@ -1787,8 +1787,33 @@ async function runSelfTest(): Promise<void> {
       analytics: { computedAt?: string; topCommenters: unknown[]; ipFootprint: unknown[] };
     };
     assert.equal(profileApiJson.ok, true);
-    assert.ok(profileApiJson.analytics.computedAt, '复盘分析 API 应返回持久化存档时间 computedAt');
+    assert.equal(
+      profileApiJson.analytics.computedAt,
+      savedAllSnapshot.computedAt,
+      '打开已有存档的复盘分析页时必须直接读取本地存档，绝不能刷新已存档时间'
+    );
     assert.ok(profileApiJson.analytics.topCommenters.length >= 1);
+
+    // 首次无存档的 7d 周期：第 1 次读取生成并存档，第 2 次读取必须严格保持同一已存档时间不变
+    const rProfile7dFirst = await app.request('/api/analytics/profile?range=7d');
+    assert.equal(rProfile7dFirst.status, 200);
+    const profile7dFirst = (await rProfile7dFirst.json()) as {
+      ok: boolean;
+      analytics: { computedAt?: string };
+    };
+    assert.ok(profile7dFirst.analytics.computedAt, '首次无存档时应自动生成并持久化 computedAt');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const rProfile7dSecond = await app.request('/api/analytics/profile?range=7d');
+    assert.equal(rProfile7dSecond.status, 200);
+    const profile7dSecond = (await rProfile7dSecond.json()) as {
+      ok: boolean;
+      analytics: { computedAt?: string };
+    };
+    assert.equal(
+      profile7dSecond.analytics.computedAt,
+      profile7dFirst.analytics.computedAt,
+      '重复打开复盘分析页（未巡检且未同步）绝不能改动已存档时间'
+    );
 
     // 顺手清理测试生成的 2099-05-02 日报文件
     cleanupPaths.push(

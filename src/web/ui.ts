@@ -484,7 +484,7 @@ export function renderDashboardHtml(): string {
 
     /* Alert Strip (only shown on PAUSED_AUTH or ERROR) */
     .alert-strip {
-      margin: 14px 24px 0;
+      margin: 0 0 16px;
       padding: 10px 14px;
       border-radius: 8px;
       background: var(--danger-soft);
@@ -506,7 +506,7 @@ export function renderDashboardHtml(): string {
 
     /* Cloud Online Standby Box (only shown on local desktop when cloud server is online) */
     .cloud-strip {
-      margin: 14px 24px 0;
+      margin: 0 0 16px;
       padding: 10px 14px;
       border-radius: 8px;
       background: var(--ok-soft);
@@ -1173,10 +1173,23 @@ export function renderDashboardHtml(): string {
 
     /* Linear Settings List */
     .settings-wrap {
-      max-width: 780px;
+      width: 100%;
       display: flex;
       flex-direction: column;
       gap: 18px;
+    }
+    .settings-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .settings-input-row .input {
+      flex: 1;
+      min-width: 0;
+    }
+    .settings-input-row .btn {
+      height: 32px;
+      flex-shrink: 0;
     }
     .settings-section-title {
       font-size: 12px;
@@ -1899,7 +1912,6 @@ export function renderDashboardHtml(): string {
         flex-wrap: wrap;
       }
       .topbar-actions { flex-wrap: wrap; }
-      .alert-strip, .cloud-strip { margin: 12px 14px 0; }
       .content { padding: 14px 14px 32px; }
       .search-wrap { flex: 1; min-width: 150px; max-width: 100%; }
       .search-input,
@@ -2011,25 +2023,25 @@ export function renderDashboardHtml(): string {
 
       <div class="progress-rail" id="progressRail"></div>
 
-      <!-- High-priority Alert Strip (only shown on PAUSED_AUTH) -->
-      <div class="alert-strip hidden" id="authAlertStrip" role="alert">
-        <div class="alert-strip-text">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          <span id="authAlertText">需要登录或安全验证</span>
-        </div>
-        <button type="button" class="btn btn-danger" onclick="openLogin()">重新扫码登录</button>
-      </div>
-
-      <!-- Cloud Online Standby Box (only shown on local desktop when cloud server is running) -->
-      <div class="cloud-strip hidden" id="cloudOnlineStrip" role="status">
-        <div class="cloud-strip-text">
-          <span class="cloud-strip-dot"></span>
-          <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
-        </div>
-        <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
-      </div>
-
       <main class="content">
+        <!-- High-priority Alert Strip (only shown on PAUSED_AUTH) -->
+        <div class="alert-strip hidden" id="authAlertStrip" role="alert">
+          <div class="alert-strip-text">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span id="authAlertText">需要登录或安全验证</span>
+          </div>
+          <button type="button" class="btn btn-danger" onclick="openLogin()">重新扫码登录</button>
+        </div>
+
+        <!-- Cloud Online Standby Box (only shown on local desktop when cloud server is running) -->
+        <div class="cloud-strip hidden" id="cloudOnlineStrip" role="status">
+          <div class="cloud-strip-text">
+            <span class="cloud-strip-dot"></span>
+            <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
+          </div>
+          <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
+        </div>
+
         <!-- TAB 1: OVERVIEW -->
         <section id="tab-overview">
           <!-- Onboarding Empty State (only visible when targetProfileUrl is not configured) -->
@@ -2421,7 +2433,7 @@ export function renderDashboardHtml(): string {
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <div style="display:flex;gap:8px;align-items:center;">
+                  <div class="settings-input-row">
                     <input id="cfg_burstExtraRecentNotes" type="number" min="0" class="input mono" placeholder="自动（现存笔记的一半）" oninput="onBurstExtraInput()" onblur="clampBurstExtraInput(true)" />
                     <button type="button" class="btn btn-ghost hidden" id="resetBurstExtraAutoBtn" onclick="resetBurstExtraAuto()" title="恢复自动取现存笔记的一半">自动</button>
                   </div>
@@ -2470,7 +2482,7 @@ export function renderDashboardHtml(): string {
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <div style="display:flex;gap:8px;">
+                  <div class="settings-input-row">
                     <input id="cfg_barkKey" class="input mono" placeholder="https://api.day.app/..." />
                     <button type="button" class="btn" id="testBarkBtn" onclick="testBark()">测试推送</button>
                   </div>
@@ -2482,7 +2494,7 @@ export function renderDashboardHtml(): string {
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <div style="display:flex;gap:8px;">
+                  <div class="settings-input-row">
                     <input id="cfg_qqMailUser" class="input mono" placeholder="QQ 号或 QQ 邮箱（如 123456@qq.com）" />
                     <button type="button" class="btn" id="testQqMailBtn" onclick="testQqMail()">测试邮件</button>
                   </div>

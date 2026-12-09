@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { refreshAllReviewAnalyticsSnapshots } from '../engine/analytics.ts';
 import { STORAGE_ROOT } from '../shared/paths.ts';
 import type {
   AppConfig,
@@ -9,7 +10,7 @@ import type {
   SyncMergeStats,
   SyncRunResult,
 } from '../shared/types.ts';
-import { normalizePublicBaseUrl, nowIso } from '../shared/utils.ts';
+import { extractUserIdFromProfileUrl, normalizePublicBaseUrl, nowIso } from '../shared/utils.ts';
 import type { MonitorDatabase } from './database.ts';
 
 const ALLOWED_ROOT_DIRS = ['photos', 'reports'] as const;
@@ -461,6 +462,21 @@ export async function executeCloudSync(
         }
       }
 
+      const pullHasDataChanges =
+        pulledStats.notesInserted +
+          pulledStats.notesUpdated +
+          pulledStats.commentsInserted +
+          pulledStats.commentsUpdated +
+          pulledStats.recordsAdded >
+        0;
+      if (pullHasDataChanges) {
+        const syncUid =
+          extractUserIdFromProfileUrl(currentLocalConfig?.targetProfileUrl || '') ||
+          db.getLatestProfile()?.userId ||
+          undefined;
+        refreshAllReviewAnalyticsSnapshots(db, syncUid);
+      }
+
       const localFiles = listLocalSyncFiles(storageRoot);
       const toDownload = diffMissingFiles(expJson.files || [], localFiles);
       if (toDownload.length > 0) {
@@ -500,6 +516,7 @@ export async function executeCloudSync(
           config: localSyncableCfg,
           configUpdatedAt: localCfgUpdatedAt,
           preferIncomingConfig: options.direction === 'PUSH',
+          refreshAnalytics: options.direction === 'PUSH',
         }),
         signal: AbortSignal.timeout(60_000),
       });

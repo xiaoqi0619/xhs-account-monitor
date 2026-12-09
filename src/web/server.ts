@@ -6,6 +6,7 @@ import {
   buildMonthlyReviewCalendar,
   buildMultiDayProfileAnalytics,
   hasDailyReportActivity,
+  refreshAllReviewAnalyticsSnapshots,
 } from '../engine/analytics.ts';
 import { runMidnightReconcileAndDailySummary } from '../engine/reconciler.ts';
 import type { MonitorScheduler } from '../engine/scheduler.ts';
@@ -321,13 +322,19 @@ export function createWebApp(
   });
 
   app.get('/api/analytics/profile', (c) => {
-    const range = c.req.query('range') || '7d';
+    const rawRange = c.req.query('range') || '7d';
+    const range: '7d' | '30d' | 'all' =
+      rawRange === '30d' || rawRange === 'all' ? rawRange : '7d';
     const activeUserId = getActiveUserId();
+    if (activeUserId) {
+      const savedSnapshot = db.getReviewAnalyticsSnapshot(activeUserId, range);
+      if (savedSnapshot) {
+        return c.json({ ok: true, analytics: savedSnapshot });
+      }
+    }
+    // 仅在首次无存档时现场生成并落盘；之后仅在巡检完成或云端同步有新数据时刷新存档时间
     const analytics = buildMultiDayProfileAnalytics(db, activeUserId, range);
-    const savedSnapshot = activeUserId
-      ? db.getReviewAnalyticsSnapshot(activeUserId, analytics.range)
-      : null;
-    return c.json({ ok: true, analytics: savedSnapshot || analytics });
+    return c.json({ ok: true, analytics });
   });
 
   app.get('/api/daily-report', (c) => {
@@ -505,6 +512,7 @@ export function createWebApp(
       config?: Partial<SyncableAppConfig>;
       configUpdatedAt?: string | null;
       preferIncomingConfig?: boolean;
+      refreshAnalytics?: boolean;
     } | null;
     if (!body?.dump || typeof body.dump !== 'object' || !body.dump.tables) {
       return c.json({ ok: false, error: '无效的同步数据包' }, 400);
@@ -523,6 +531,16 @@ export function createWebApp(
         db.setMeta('config_updated_at', cfgMerge.effectiveUpdatedAt);
         stats.configSynced = true;
       }
+    }
+    const mergedDataChanged =
+      stats.notesInserted +
+        stats.notesUpdated +
+        stats.commentsInserted +
+        stats.commentsUpdated +
+        stats.recordsAdded >
+      0;
+    if (body.refreshAnalytics && mergedDataChanged) {
+      refreshAllReviewAnalyticsSnapshots(db, getActiveUserId());
     }
     return c.json({
       ok: true,
