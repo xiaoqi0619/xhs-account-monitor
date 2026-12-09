@@ -80,6 +80,8 @@ export class MonitorScheduler {
   private cloudRemoteMode: string | null = null;
   private cloudStandbyOverridden = false;
   private localInstanceId: string | null = null;
+  private activeCollectAbort: AbortController | null = null;
+  private pauseRequestedDuringRun = false;
   private reconcilingLock = false;
   private pendingTargetSwitch = false;
 
@@ -416,16 +418,46 @@ export class MonitorScheduler {
       clearInterval(this.cloudProbeTimer);
       this.cloudProbeTimer = null;
     }
+    if (this.activeCollectAbort) {
+      this.activeCollectAbort.abort();
+      this.activeCollectAbort = null;
+    }
     this.nextRunAt = null;
     this.nextRunKind = null;
     this.nextRunDelayMs = null;
+    this.nextFullScanAtMs = null;
   }
 
   pauseManual(): void {
     this.clearPatrolTimerAndCountdown();
     this.cloudStandbyOverridden = false;
-    this.mode = 'PAUSED_MANUAL';
-    this.progressText = '已暂停定时监控';
+    this.pauseRequestedDuringRun = this.isRunningNow;
+    if (this.activeCollectAbort) {
+      this.activeCollectAbort.abort();
+    }
+    if (this.cloudOnline) {
+      this.mode = 'PAUSED_CLOUD_ONLINE';
+      this.progressText = this.isRunningNow
+        ? '正在停止当前检查，即将恢复云端在线待机...'
+        : '检测到云端服务器在线运行，本地已停止自动监控与倒计时';
+    } else {
+      this.mode = 'PAUSED_MANUAL';
+      this.progressText = this.isRunningNow ? '正在停止当前检查...' : '已暂停定时监控';
+    }
+  }
+
+  /** 页面关闭或重新打开时重置「恢复本地」红框覆盖态，立即停掉本地任务并回到云端绿框待机 */
+  resetCloudStandbyOverride(): void {
+    if (!this.cloudOnline && !this.cloudStandbyOverridden) return;
+    this.cloudStandbyOverridden = false;
+    this.clearPatrolTimerAndCountdown();
+    if (this.isRunningNow) {
+      this.pauseRequestedDuringRun = true;
+      this.activeCollectAbort?.abort();
+    }
+    if (this.cloudOnline) {
+      this.enterCloudStandbyMode();
+    }
   }
 
   resume(opts?: { overrideCloudStandby?: boolean }): void {
@@ -472,6 +504,7 @@ export class MonitorScheduler {
       cloudOnline: this.cloudOnline,
       cloudCheckedAt: this.cloudCheckedAt,
       cloudRemoteMode: this.cloudRemoteMode,
+      cloudStandbyOverridden: this.cloudStandbyOverridden,
     };
   }
 
@@ -698,6 +731,10 @@ export class MonitorScheduler {
     if (!this.config.targetProfileUrl) {
       return { ok: false, message: '请先在设置中填写目标小红书主页链接' };
     }
+    if (!opts?.isManual && this.mode === 'PAUSED_MANUAL') {
+      this.clearPatrolTimerAndCountdown();
+      return { ok: false, message: '当前处于手动暂停状态，已跳过自动检查' };
+    }
     if (
       !opts?.isManual &&
       (this.mode === 'PAUSED_CLOUD_ONLINE' || (this.cloudOnline && !this.cloudStandbyOverridden))
@@ -716,6 +753,9 @@ export class MonitorScheduler {
 
     const startedAt = nowIso();
     this.isRunningNow = true;
+    this.pauseRequestedDuringRun = false;
+    const collectAbort = new AbortController();
+    this.activeCollectAbort = collectAbort;
     this.lastRunAt = startedAt;
     this.nextRunAt = null;
     this.nextRunKind = null;
@@ -806,10 +846,28 @@ export class MonitorScheduler {
         priorityInspectNoteIds: mergedPriorityIds,
         burstExtraRecentNotesCount: this.config.burstExtraRecentNotes,
         knownUserRedIds: this.db.getAllCachedUserRedIds(),
+        signal: collectAbort.signal,
         onProgress: (msg) => {
-          this.progressText = msg;
+          if (!collectAbort.signal.aborted && !this.pauseRequestedDuringRun) {
+            this.progressText = msg;
+          }
         },
       });
+
+      if (
+        collectRes.status === 'ABORTED' ||
+        collectAbort.signal.aborted ||
+        this.pauseRequestedDuringRun
+      ) {
+        this.clearPatrolTimerAndCountdown();
+        if (this.cloudOnline && !this.cloudStandbyOverridden) {
+          this.enterCloudStandbyMode();
+          return { ok: false, message: '已手动停止检查，恢复云端在线待机' };
+        }
+        this.mode = 'PAUSED_MANUAL';
+        this.progressText = '已手动停止检查并暂停监控';
+        return { ok: false, message: this.progressText };
+      }
 
       if (collectRes.status === 'NEEDS_AUTH_OR_VERIFY') {
         this.mode = 'PAUSED_AUTH';
@@ -958,6 +1016,17 @@ export class MonitorScheduler {
         ? `首次备份完成：共保存 ${summary.notesProcessed} 篇笔记、${summary.commentsProcessed} 条评论`
         : `${modeDesc}完成（发现 ${summary.events.length} 项变动）`;
 
+      if (this.pauseRequestedDuringRun || (this.mode as SchedulerMode) === 'PAUSED_MANUAL') {
+        this.clearPatrolTimerAndCountdown();
+        if (this.cloudOnline && !this.cloudStandbyOverridden) {
+          this.enterCloudStandbyMode();
+          return { ok: true, message: '已停止后续监控，恢复云端在线待机' };
+        }
+        this.mode = 'PAUSED_MANUAL';
+        this.progressText = '已暂停定时监控';
+        return { ok: true, message: this.progressText };
+      }
+
       if (startedFromCloudStandby || (this.cloudOnline && !this.cloudStandbyOverridden)) {
         this.clearPatrolTimerAndCountdown();
         this.mode = 'PAUSED_CLOUD_ONLINE';
@@ -970,6 +1039,20 @@ export class MonitorScheduler {
       this.scheduleNext();
       return { ok: true, message: this.progressText };
     } catch (err) {
+      if (
+        collectAbort.signal.aborted ||
+        this.pauseRequestedDuringRun ||
+        (this.mode as SchedulerMode) === 'PAUSED_MANUAL'
+      ) {
+        this.clearPatrolTimerAndCountdown();
+        if (this.cloudOnline && !this.cloudStandbyOverridden) {
+          this.enterCloudStandbyMode();
+          return { ok: false, message: '已手动停止检查，恢复云端在线待机' };
+        }
+        this.mode = 'PAUSED_MANUAL';
+        this.progressText = '已手动停止检查并暂停监控';
+        return { ok: false, message: this.progressText };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
       if (startedFromCloudStandby || (this.cloudOnline && !this.cloudStandbyOverridden)) {
@@ -984,10 +1067,15 @@ export class MonitorScheduler {
       this.scheduleNext(needBase ? 60_000 : undefined);
       return { ok: false, message: msg };
     } finally {
+      this.activeCollectAbort = null;
       this.isRunningNow = false;
+      const wasManuallyStopped =
+        this.pauseRequestedDuringRun || (this.mode as SchedulerMode) === 'PAUSED_MANUAL';
+      this.pauseRequestedDuringRun = false;
       if (
         this.pendingTargetSwitch &&
         this.config.targetProfileUrl &&
+        !wasManuallyStopped &&
         !(this.cloudOnline && !this.cloudStandbyOverridden)
       ) {
         this.pendingTargetSwitch = false;
@@ -1006,6 +1094,7 @@ export class MonitorScheduler {
   private async checkMidnightSummaryWindow(): Promise<void> {
     if (this.reconcilingLock || this.isRunningNow) return;
     if (
+      this.mode === 'PAUSED_MANUAL' ||
       this.mode === 'PAUSED_AUTH' ||
       this.mode === 'PAUSED_CLOUD_ONLINE' ||
       this.mode === 'IDLE'

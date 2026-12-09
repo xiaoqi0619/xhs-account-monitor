@@ -32,7 +32,23 @@ import {
   resolveBurstExtraRecentNotes,
 } from '../shared/utils.ts';
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleepAbortable = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+};
 const randomBetween = (min: number, max: number) =>
   Math.floor(Math.random() * (max - min + 1)) + min;
 
@@ -1152,16 +1168,30 @@ export class XhsCollector {
     if (!this.config.targetProfileUrl) {
       return { status: 'ERROR', reason: '尚未配置目标小红书主页链接 (targetProfileUrl)' };
     }
+    if (options.signal?.aborted) {
+      return { status: 'ABORTED', reason: '已手动停止当前检查' };
+    }
     if (browserBusy) {
       return { status: 'ERROR', reason: '浏览器正在被占用（可能正在扫码登录或上一轮未结束）' };
     }
 
     browserBusy = true;
     let context: BrowserContext | null = null;
+    const onAbort = () => {
+      if (context) {
+        const ctxToClose = context;
+        context = null;
+        void ctxToClose.close().catch(() => {});
+      }
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
       options.onProgress?.(`正在启动浏览器（模式：${options.mode}）...`);
       context = await this.launchContext(false);
+      if (options.signal?.aborted) {
+        return { status: 'ABORTED', reason: '已手动停止当前检查' };
+      }
       const page = context.pages()[0] || (await context.newPage());
 
       // 网络拦截缓存池（严格限定仅收集被监控目标账号本人的笔记）
@@ -1329,11 +1359,17 @@ export class XhsCollector {
         waitUntil: 'domcontentloaded',
         timeout: 45_000,
       });
-      await sleep(randomBetween(2200, 3400));
+      await sleepAbortable(randomBetween(2200, 3400), options.signal);
+      if (options.signal?.aborted) {
+        return { status: 'ABORTED', reason: '已手动停止当前检查' };
+      }
 
       // 等待首屏作品接口或 DOM 笔记卡片/空态渲染完成（解决仅 1 篇笔记或网络略慢时误判为 0 篇的问题）
       let domExplicitEmpty = false;
       for (let waitRound = 0; waitRound < 12; waitRound++) {
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
         if (apiNotesMap.size > 0 || userPostedResponseSeen) break;
         const pageState = await page.evaluate(() => {
           const cardsCount = document.querySelectorAll('section.note-item').length;
@@ -1351,7 +1387,10 @@ export class XhsCollector {
           domExplicitEmpty = true;
           break;
         }
-        await sleep(400);
+        await sleepAbortable(400, options.signal);
+      }
+      if (options.signal?.aborted) {
+        return { status: 'ABORTED', reason: '已手动停止当前检查' };
       }
 
       // 2. 检测是否遇到登录弹窗或安全验证拦截（绝不自动绕过验证码，立即挂起通知人工处理）
@@ -1398,12 +1437,18 @@ export class XhsCollector {
       let prevCount = apiNotesMap.size;
 
       for (let step = 0; step < maxScrollSteps; step++) {
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
         if (!userPostedHasMore && step >= 1) break;
 
         await page.evaluate(() => {
           window.scrollBy({ top: Math.floor(window.innerHeight * 0.88), behavior: 'smooth' });
         });
-        await sleep(randomBetween(950, 1650));
+        await sleepAbortable(randomBetween(950, 1650), options.signal);
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
 
         // 同步扫描 DOM 中的笔记卡片补充 xsecToken 与基础信息
         const domCards = await this.extractVisibleNoteCardsFromDom(page);
@@ -1504,6 +1549,9 @@ export class XhsCollector {
       }
 
       for (const note of catalogNotes) {
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
         if (!inspectIds.has(note.noteId)) continue;
         idx++;
         options.onProgress?.(
@@ -1521,6 +1569,10 @@ export class XhsCollector {
             options.mode === 'MIDNIGHT_RECONCILE' ||
             selection.escalatedToFull
         );
+
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
 
         if (detailRes.authBlocked) {
           return {
@@ -1542,7 +1594,10 @@ export class XhsCollector {
         }
 
         if (idx < totalToInspect) {
-          await sleep(randomBetween(2600, 4800));
+          await sleepAbortable(randomBetween(2600, 4800), options.signal);
+          if (options.signal?.aborted) {
+            return { status: 'ABORTED', reason: '已手动停止当前检查' };
+          }
         }
       }
 
@@ -1566,11 +1621,17 @@ export class XhsCollector {
       });
 
       for (let i = 0; i < usersToQuery.length; i++) {
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
         const [uid, tok] = usersToQuery[i];
         options.onProgress?.(
           `正在补充新评论者的小红书号 (${i + 1}/${usersToQuery.length})...`
         );
         const redRes = await this.fetchCommentUserRedId(page, uid, tok);
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
         if (redRes.authBlocked) break;
         if (redRes.redId) {
           cachedRedIds[uid] = redRes.redId;
@@ -1580,7 +1641,7 @@ export class XhsCollector {
           resolvedUserRedIds[uid] = 'UNKNOWN';
         }
         if (i < usersToQuery.length - 1) {
-          await sleep(randomBetween(2000, 3600));
+          await sleepAbortable(randomBetween(2000, 3600), options.signal);
         }
       }
 
@@ -1604,13 +1665,23 @@ export class XhsCollector {
       if (options.mode !== 'BASELINE' && options.knownActiveNoteIds?.length) {
         const missingIds = options.knownActiveNoteIds.filter((id) => !apiNotesMap.has(id));
         for (const missingId of missingIds) {
+          if (options.signal?.aborted) {
+            return { status: 'ABORTED', reason: '已手动停止当前检查' };
+          }
           options.onProgress?.(`正在核验消失笔记状态 (${missingId})...`);
           const check = await this.verifyMissingNoteUnavailable(page, missingId);
+          if (options.signal?.aborted) {
+            return { status: 'ABORTED', reason: '已手动停止当前检查' };
+          }
           if (check === 'UNAVAILABLE') {
             confirmedUnavailableNoteIds.push(missingId);
           }
-          await sleep(randomBetween(1800, 3200));
+          await sleepAbortable(randomBetween(1800, 3200), options.signal);
         }
+      }
+
+      if (options.signal?.aborted) {
+        return { status: 'ABORTED', reason: '已手动停止当前检查' };
       }
 
       const finalNotes = catalogNotes
@@ -1630,11 +1701,15 @@ export class XhsCollector {
         resolvedUserRedIds,
       };
     } catch (err) {
+      if (options.signal?.aborted) {
+        return { status: 'ABORTED', reason: '已手动停止当前检查' };
+      }
       return {
         status: 'ERROR',
         reason: err instanceof Error ? err.message : String(err),
       };
     } finally {
+      options.signal?.removeEventListener('abort', onAbort);
       if (context) {
         await context.close().catch(() => {});
       }

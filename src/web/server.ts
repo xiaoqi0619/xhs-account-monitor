@@ -383,10 +383,23 @@ export function createWebApp(
     const body = (await c.req.json().catch(() => ({}))) as {
       fullScan?: boolean;
       force?: boolean;
+      autoCountdownFallback?: boolean;
     };
     const isFull = Boolean(body.fullScan);
     const st = scheduler.getStatus();
-    if (st.cloudOnline && !body.force) {
+    if (body.autoCountdownFallback) {
+      if (
+        st.mode === 'PAUSED_MANUAL' ||
+        st.mode === 'PAUSED_CLOUD_ONLINE' ||
+        st.mode === 'PAUSED_AUTH' ||
+        st.mode === 'IDLE'
+      ) {
+        return c.json({ ok: false, message: '当前处于暂停或待机状态，已跳过自动触发' });
+      }
+      void scheduler.runOnce(isFull ? 'FULL_SCAN' : undefined, undefined, { isManual: false });
+      return c.json({ ok: true, message: isFull ? '已开始检查全部笔记' : '已开始检查主页动态' });
+    }
+    if (st.cloudOnline && !st.cloudStandbyOverridden && !body.force) {
       return c.json({
         ok: false,
         requiresConfirm: true,
@@ -402,13 +415,18 @@ export function createWebApp(
 
   app.post('/api/actions/pause', (c) => {
     scheduler.pauseManual();
-    return c.json({ ok: true });
+    return c.json({ ok: true, status: scheduler.getStatus() });
   });
 
   app.post('/api/actions/resume', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { overrideCloudStandby?: boolean };
     scheduler.resume({ overrideCloudStandby: Boolean(body.overrideCloudStandby) });
-    return c.json({ ok: true });
+    return c.json({ ok: true, status: scheduler.getStatus() });
+  });
+
+  app.post('/api/actions/cloud-standby-reset', (c) => {
+    scheduler.resetCloudStandbyOverride();
+    return c.json({ ok: true, status: scheduler.getStatus() });
   });
 
   app.post('/api/actions/login', async (c) => {

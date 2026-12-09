@@ -158,11 +158,13 @@ export interface CollectOptions {
   burstExtraRecentNotesCount?: number | null;
   /** 本地库 user_red_id_cache 全量映射（含已标记 UNKNOWN），命中后绝不再访问对方主页 */
   knownUserRedIds?: Record<string, string>;
+  /** 手动停止当前检查时用于立即中断浏览器抓取循环 */
+  signal?: AbortSignal;
   onProgress?: (msg: string) => void;
 }
 
 export interface CollectResult {
-  status: 'OK' | 'NEEDS_AUTH_OR_VERIFY' | 'ERROR';
+  status: 'OK' | 'NEEDS_AUTH_OR_VERIFY' | 'ABORTED' | 'ERROR';
   reason?: string;
   isFullCatalogScan?: boolean;
   /** 轻量主页或夜间主页模式本轮是否因检测到变动而自动升级为检查全部笔记 */
@@ -627,6 +629,8 @@ export interface RuntimeStatus {
   cloudCheckedAt?: string | null;
   /** 云端服务器当前所处的调度状态 */
   cloudRemoteMode?: string | null;
+  /** 云端在线时用户是否手动点击了「恢复本地」强制覆盖待机 */
+  cloudStandbyOverridden?: boolean;
 }
 
 export interface WebQrLoginState {

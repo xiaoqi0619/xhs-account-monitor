@@ -533,6 +533,20 @@ export function renderDashboardHtml(): string {
       box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.22);
       flex-shrink: 0;
     }
+    .cloud-strip.is-danger {
+      background: var(--danger-soft);
+      border-color: rgba(229, 72, 77, 0.36);
+    }
+    .cloud-strip.is-danger .cloud-strip-dot {
+      background: var(--danger);
+      box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.24);
+    }
+    .cloud-strip-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
 
     /* Content Canvas */
     .content {
@@ -2039,7 +2053,10 @@ export function renderDashboardHtml(): string {
             <span class="cloud-strip-dot"></span>
             <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
           </div>
-          <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
+          <div class="cloud-strip-actions">
+            <button type="button" class="btn" id="cloudRestoreLocalBtn" style="height:26px;font-size:12px;" onclick="restoreLocalFromCloudStandby()">恢复本地</button>
+            <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
+          </div>
         </div>
 
         <!-- TAB 1: OVERVIEW -->
@@ -2861,6 +2878,8 @@ export function renderDashboardHtml(): string {
     let lastAutoTriggeredTarget = '';
     let lastActiveTargetUid = '';
     let lastSeenDataVersion = '';
+    const CLOUD_OVERRIDE_SESSION_KEY = 'xhs-cloud-local-override-active';
+    let hasCheckedInitialCloudOverride = false;
 
     function fmtClockHMS(iso) {
       if (!iso) return '--:--:--';
@@ -2977,12 +2996,16 @@ export function renderDashboardHtml(): string {
         if (sideShort) sideShort.textContent = '00:00';
 
         // 时间一到：前端立即刷新并在超过 1.5 秒仍未启动时主动触发保底运行
-        if (remainMs <= -1500 && lastAutoTriggeredTarget !== st.nextRunAt) {
+        if (
+          remainMs <= -1500 &&
+          lastAutoTriggeredTarget !== st.nextRunAt &&
+          !(st.mode && st.mode.startsWith('PAUSED'))
+        ) {
           lastAutoTriggeredTarget = st.nextRunAt;
           fetch('/api/actions/run-now', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fullScan: st.nextRunKind === 'FULL_SCAN' })
+            body: JSON.stringify({ fullScan: st.nextRunKind === 'FULL_SCAN', autoCountdownFallback: true })
           }).then(function() { setTimeout(loadOverview, 400); }).catch(function() {});
         } else {
           loadOverview();
@@ -3198,10 +3221,34 @@ export function renderDashboardHtml(): string {
         tickCountdown();
 
         const pauseBtn = document.getElementById('pauseResumeBtn');
-        pauseBtn.textContent =
-          st.mode === 'PAUSED_CLOUD_ONLINE'
-            ? '恢复本地'
-            : (st.mode && st.mode.startsWith('PAUSED') ? '继续' : '暂停');
+        if (st.isRunningNow) {
+          pauseBtn.textContent = '停止检查';
+          pauseBtn.className = 'btn btn-danger';
+        } else if (st.mode === 'PAUSED_CLOUD_ONLINE') {
+          // 云端在线待机态下，顶部隐藏冗余的「恢复本地」，统一收口到提示条内「云端同步」旁
+          pauseBtn.className = 'btn btn-ghost hidden';
+        } else if (st.cloudOnline && st.cloudStandbyOverridden) {
+          pauseBtn.textContent = '暂停';
+          pauseBtn.className = 'btn btn-ghost';
+        } else {
+          pauseBtn.textContent = st.mode && st.mode.startsWith('PAUSED') ? '继续' : '暂停';
+          pauseBtn.className = 'btn btn-ghost';
+        }
+
+        // 关闭页面重开后自动将红框「恢复本地」状态重置回绿框云端待机
+        if (!hasCheckedInitialCloudOverride) {
+          hasCheckedInitialCloudOverride = true;
+          let hasSessionOverride = false;
+          try { hasSessionOverride = sessionStorage.getItem(CLOUD_OVERRIDE_SESSION_KEY) === '1'; } catch (e) {}
+          if (st.cloudOnline && st.cloudStandbyOverridden && !hasSessionOverride) {
+            fetch('/api/actions/cloud-standby-reset', { method: 'POST' })
+              .then(function() { setTimeout(loadOverview, 150); })
+              .catch(function() {});
+          }
+        }
+        if (!st.cloudStandbyOverridden) {
+          try { sessionStorage.removeItem(CLOUD_OVERRIDE_SESSION_KEY); } catch (e) {}
+        }
 
         // Auth Alert Strip
         const authStrip = document.getElementById('authAlertStrip');
@@ -3212,19 +3259,25 @@ export function renderDashboardHtml(): string {
           authStrip.classList.add('hidden');
         }
 
-        // Cloud Online Standby Box
+        // Cloud Online Standby Box (Green = standby, Red = user clicked「恢复本地」)
         const cloudStrip = document.getElementById('cloudOnlineStrip');
         const cloudText = document.getElementById('cloudOnlineText');
+        const cloudRestoreBtn = document.getElementById('cloudRestoreLocalBtn');
         if (cloudStrip) {
           if (st.cloudOnline && !st.isHeadlessServer) {
+            const isOverridden = Boolean(st.cloudStandbyOverridden);
+            cloudStrip.classList.toggle('is-danger', isOverridden);
+            if (cloudRestoreBtn) {
+              cloudRestoreBtn.classList.toggle('hidden', isOverridden);
+            }
             if (cloudText) {
-              cloudText.textContent =
-                st.mode === 'PAUSED_CLOUD_ONLINE'
-                  ? '云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控'
-                  : '云端服务器在线运行中 · 请注意避免本地与云端同时访问小红书触发风控';
+              cloudText.textContent = isOverridden
+                ? '云端服务器在线运行中 · 已恢复本地监控（存在双端风控风险，点击「暂停」或关闭页面重开后自动恢复绿框待机）'
+                : '云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控';
             }
             cloudStrip.classList.remove('hidden');
           } else {
+            cloudStrip.classList.remove('is-danger');
             cloudStrip.classList.add('hidden');
           }
         }
@@ -4393,24 +4446,54 @@ export function renderDashboardHtml(): string {
       setTimeout(loadOverview, 500);
     }
 
+    async function restoreLocalFromCloudStandby() {
+      const confirmed = await askConfirm(
+        '云端服务器正在运行',
+        '云端当前已在线监控，恢复本地定时监控会导致两端同时自动巡检，容易触发风控与重复推送。恢复后顶部提示条将变为红色警示，点击「暂停」或关闭页面重新打开后会自动恢复绿色待机。确定仍要恢复本地吗？',
+        '仍然恢复'
+      );
+      if (!confirmed) return;
+      try { sessionStorage.setItem(CLOUD_OVERRIDE_SESSION_KEY, '1'); } catch (e) {}
+      await fetch('/api/actions/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overrideCloudStandby: true })
+      });
+      showToast('已恢复本地监控（点击「暂停」或关闭页面重开后恢复绿框待机）', 'warn');
+      loadOverview();
+    }
+
     async function togglePause() {
       const st = (currentState && currentState.status) || {};
+      // 正在执行检查时，点击按钮一律立即中断当前浏览器检查并暂停/恢复云端待机
+      if (st.isRunningNow) {
+        try { sessionStorage.removeItem(CLOUD_OVERRIDE_SESSION_KEY); } catch (e) {}
+        await fetch('/api/actions/pause', { method: 'POST' });
+        showToast(st.cloudOnline ? '正在停止当前检查并恢复云端绿框待机...' : '正在停止当前检查并暂停监控...', 'warn');
+        loadOverview();
+        setTimeout(loadOverview, 500);
+        return;
+      }
       const isPaused = Boolean(st.mode && st.mode.startsWith('PAUSED'));
       const isCloudOnline = Boolean(st.cloudOnline);
       if (isPaused && isCloudOnline) {
-        const confirmed = await askConfirm(
-          '云端服务器正在运行',
-          '云端当前已在线监控，恢复本地定时监控会导致两端同时自动巡检，容易触发风控与重复推送。确定仍要恢复本地定时监控吗？',
-          '仍然恢复'
-        );
-        if (!confirmed) return;
+        await restoreLocalFromCloudStandby();
+        return;
+      }
+      if (!isPaused) {
+        try { sessionStorage.removeItem(CLOUD_OVERRIDE_SESSION_KEY); } catch (e) {}
       }
       await fetch(isPaused ? '/api/actions/resume' : '/api/actions/pause', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(isPaused ? { overrideCloudStandby: isCloudOnline } : {})
+        body: JSON.stringify({})
       });
-      showToast(isPaused ? '已继续定时监控' : '已暂停定时监控', isPaused ? 'ok' : 'warn');
+      showToast(
+        isPaused
+          ? '已继续定时监控'
+          : (isCloudOnline ? '已暂停本地监控，恢复云端绿框待机' : '已暂停定时监控'),
+        isPaused ? 'ok' : 'warn'
+      );
       loadOverview();
     }
 
@@ -5102,6 +5185,16 @@ export function renderDashboardHtml(): string {
         openNoteDetail(h.slice(6));
       }
     }
+
+    window.addEventListener('pagehide', function() {
+      const st = currentState && currentState.status;
+      if (st && st.cloudOnline && st.cloudStandbyOverridden) {
+        try { sessionStorage.removeItem(CLOUD_OVERRIDE_SESSION_KEY); } catch (e) {}
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/api/actions/cloud-standby-reset');
+        }
+      }
+    });
 
     initTheme();
     loadOverview();

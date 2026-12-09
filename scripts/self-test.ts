@@ -8,6 +8,7 @@ import {
   parseImportedCookiesInput,
   selectNewCommentUsersForRedId,
   selectNotesToInspect,
+  XhsCollector,
 } from '../src/collector/xhs-collector.ts';
 import {
   buildMonthlyReviewCalendar,
@@ -578,6 +579,11 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cloudSyncSection') &&
         htmlBody.includes('cloudOnlineStrip') &&
         htmlBody.includes('cloudOnlineText') &&
+        htmlBody.includes('cloudRestoreLocalBtn') &&
+        htmlBody.includes('restoreLocalFromCloudStandby') &&
+        htmlBody.includes('/api/actions/cloud-standby-reset') &&
+        htmlBody.includes('autoCountdownFallback') &&
+        htmlBody.includes('停止检查') &&
         htmlBody.includes('PAUSED_CLOUD_ONLINE') &&
         htmlBody.includes('requiresConfirm') &&
         htmlBody.includes('cfg_cloudSyncUrl') &&
@@ -2181,6 +2187,55 @@ async function runSelfTest(): Promise<void> {
         '未显式确认 overrideCloudStandby 时不应破坏云端待机态'
       );
 
+      // 13.5b 点击「恢复本地」进入红框覆盖态 -> 手动点暂停立即恢复绿框待机且绝不重跑
+      const rOverride = await localApp13.request('/api/actions/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overrideCloudStandby: true }),
+      });
+      assert.equal(rOverride.status, 200);
+      assert.equal(localScheduler13.getStatus().cloudStandbyOverridden, true, '恢复本地后 cloudStandbyOverridden 应为 true（红框）');
+      assert.notEqual(localScheduler13.getStatus().mode, 'PAUSED_CLOUD_ONLINE');
+
+      const rPauseBackGreen = await localApp13.request('/api/actions/pause', { method: 'POST' });
+      assert.equal(rPauseBackGreen.status, 200);
+      const stAfterPauseGreen = localScheduler13.getStatus();
+      assert.equal(stAfterPauseGreen.cloudStandbyOverridden, false, '手动暂停后必须退出红框覆盖态恢复绿框');
+      assert.equal(stAfterPauseGreen.mode, 'PAUSED_CLOUD_ONLINE', '云端在线时点暂停必须回到 PAUSED_CLOUD_ONLINE 绿框待机');
+      assert.equal(stAfterPauseGreen.nextRunAt, null, '手动暂停后倒计时必须清空');
+
+      // 13.5c 再次「恢复本地」进入红框 -> 模拟关闭页面触发 /api/actions/cloud-standby-reset 自动恢复绿框待机
+      await localApp13.request('/api/actions/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overrideCloudStandby: true }),
+      });
+      assert.equal(localScheduler13.getStatus().cloudStandbyOverridden, true);
+      const rResetOnClose = await localApp13.request('/api/actions/cloud-standby-reset', { method: 'POST' });
+      assert.equal(rResetOnClose.status, 200);
+      assert.equal(localScheduler13.getStatus().cloudStandbyOverridden, false, '关闭页面重置接口必须立即恢复绿框待机');
+      assert.equal(localScheduler13.getStatus().mode, 'PAUSED_CLOUD_ONLINE');
+      assert.equal(localScheduler13.getStatus().nextRunAt, null);
+
+      // 13.5d 倒计时保底触发（autoCountdownFallback）在暂停/待机态下绝不能唤醒任务
+      const rFallbackBlocked = await localApp13.request('/api/actions/run-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullScan: true, autoCountdownFallback: true }),
+      });
+      const fallbackJson = (await rFallbackBlocked.json()) as { ok: boolean };
+      assert.equal(fallbackJson.ok, false, '待机态下倒计时保底触发必须被彻底拦截');
+
+      // 13.5e 采集器收到 AbortSignal 时应立即返回 ABORTED 且不启动浏览器
+      const abortedCtrl = new AbortController();
+      abortedCtrl.abort();
+      const abortCollector = new XhsCollector(testConfig);
+      const abortRes = await abortCollector.collect({
+        mode: 'FULL_SCAN',
+        signal: abortedCtrl.signal,
+      });
+      assert.equal(abortRes.status, 'ABORTED', '收到停止信号时采集器必须立即返回 ABORTED');
+
       // 13.6 云端手动暂停后，探活识别为未在运行，本地无缝自动接管恢复倒计时
       remoteScheduler13.pauseManual();
       const probedAfterRemotePause = await localScheduler13.probeCloudServerStatus();
@@ -2190,7 +2245,7 @@ async function runSelfTest(): Promise<void> {
       assert.notEqual(stRecovered.mode, 'PAUSED_CLOUD_ONLINE', '云端暂停后本地应自动退出待机态');
       assert.ok(stRecovered.nextRunAt !== null, '云端暂停后本地应自动恢复监控倒计时');
 
-      // 13.7 纯本地用户（未配置 cloudSyncUrl）完全不受任何影响
+      // 13.7 纯本地用户（未配置 cloudSyncUrl）完全不受任何影响，且手动暂停后绝不重跑
       localOnlyScheduler13 = new MonitorScheduler(localOnlyDb13, {
         ...testConfig,
         cloudSyncUrl: '',
@@ -2200,6 +2255,11 @@ async function runSelfTest(): Promise<void> {
       assert.equal(stLocalOnly.cloudOnline, false);
       assert.notEqual(stLocalOnly.mode, 'PAUSED_CLOUD_ONLINE');
       assert.ok(stLocalOnly.nextRunAt !== null, '纯本地用户启动后应立即进入正常本地监控倒计时');
+      localOnlyScheduler13.pauseManual();
+      assert.equal(localOnlyScheduler13.getStatus().mode, 'PAUSED_MANUAL');
+      assert.equal(localOnlyScheduler13.getStatus().nextRunAt, null);
+      const blockedPausedRun = await localOnlyScheduler13.runOnce('PROFILE_LIGHT');
+      assert.equal(blockedPausedRun.ok, false, 'PAUSED_MANUAL 状态下自动 runOnce 必须被拦截，绝不能重启检查');
     } finally {
       localScheduler13?.stop();
       localOnlyScheduler13?.stop();
