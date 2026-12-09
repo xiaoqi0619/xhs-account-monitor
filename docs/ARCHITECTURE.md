@@ -27,16 +27,15 @@
 
 ---
 
-## 3. 复盘分析体系（每日复盘日历 + 多日画像）
+## 3. 每日汇总小日历 + 持久化复盘分析
 
-`src/engine/reconciler.ts` 与 `src/engine/analytics.ts` 将原始监控流水聚合为两大独立复盘模块：
+`src/engine/reconciler.ts` 与 `src/engine/analytics.ts` 将本地备份与变动记录聚合为两大独立模块：
 
-- **每日复盘（持久化入库 + 月度日历）**：
-  - 每日复盘完整结果持久化保存于 SQLite `daily_reports` 表（含当日账号净变化、24 小时活跃分布 `hourlyActivity`、变动作品榜 `noteLeaderboard`、动态时间线 `activityTimeline`、`hasActivity` 有/无动静标识及时间核对表）。
-  - 月度日历 API（`GET /api/daily-report/calendar?month=YYYY-MM`）综合本地已存档复盘与当日实时记录，直观标示每天 **「有 / 无」** 动静，点击任意日期立即展示复盘详情。
-  - **00:02 自动复盘与推送开关**：每天 `00:02` 无论是否开启推送，都会自动运行昨日复盘并写入本地库；设置页「每日复盘推送」默认开启，且严格遵循 **「无动静绝不推送」** 规则（只有当日存在实质变动且开启开关时才发送简报推送）。
-- **多日画像（`GET /api/analytics/profile?range=7d|30d|all`）**：
-  - 零额外抓取消耗，直接基于本地 SQLite 聚合输出：周期概况、24 小时累计作息规律、互动常客榜（高频评论者 TOP 12）、IP 城市足迹与资料变更统计、高频互动作品排行。
+- **每日汇总（顶部「每日汇总」侧滑小日历弹窗）**：
+  - 月度日历 API（`GET /api/daily-report/calendar?month=YYYY-MM`）直观标示每天 **「有 / 无」** 动静，点击有动静的日期立即展开当日数据分析总结、账号净变化、24 小时活跃分布、变动作品榜、动态时间线与可折叠的发布时间核对表。
+  - **00:02 自动汇总与推送开关**：每天 `00:02` 自动运行昨日汇总与次日精确时间核对并写入本地库；设置页「每日复盘推送」默认开启，严格遵循 **「无动静绝不推送」** 规则。
+- **复盘分析（`GET /api/analytics/profile?range=7d|30d|all` + 持久化存档）**：
+  - 自动从本地备份与变动记录提取并持久化存储于 SQLite `review_analytics_snapshots` 表（每轮巡检后自动刷新 7 天 / 30 天 / 全部三档快照，并随本地 ⇄ 云端双向同步一并合并），零额外抓取消耗即可呈现作息规律、互动常客榜（TOP 12）、IP 城市足迹与高频互动作品。
 
 ---
 
@@ -63,7 +62,7 @@
 - **存活总时长**：`T_mid - 笔记原始发布时间`
 
 所有变动证据同步持久化到以下位置：
-1. SQLite 数据库 `storage/database/monitor.db`（共 15 张表：`notes`、`note_revisions`、`note_metric_points`、`comments`、`user_red_id_cache`、`profile_snapshots`、`comparison_records`、`ip_history`、`profile_field_history`、`avatar_history`、`time_reconciliations`、`daily_reports`、`events`、`patrol_runs`、`kv_meta`）
+1. SQLite 数据库 `storage/database/monitor.db`（共 16 张表：`notes`、`note_revisions`、`note_metric_points`、`comments`、`user_red_id_cache`、`profile_snapshots`、`comparison_records`、`ip_history`、`profile_field_history`、`avatar_history`、`time_reconciliations`、`daily_reports`、`review_analytics_snapshots`、`events`、`patrol_runs`、`kv_meta`）
 2. 本地图片备份 `storage/photos/{avatars,notes,comments}/` 及每篇笔记的 `笔记图文信息备份.json`
 3. JSONL 流水日志 `storage/logs/{events,comparisons,ip-changes,profile-changes}-YYYY-MM-DD.jsonl`
 4. 每日复盘报告 `storage/reports/daily-report-YYYY-MM-DD.{md,json}`
@@ -76,7 +75,7 @@
 - **可选公网访问密码锁（`src/web/auth.ts`）**：配置 `WEB_PASSWORD` 后自动启用 HMAC-SHA256 30 天 HttpOnly 会话 Cookie 与单 IP 错密限流（10 分钟内错 10 次锁定）；自动识别 HTTPS 反代附加 `Secure`，纯 HTTP IPv4 访问同样免障碍可用，并开放 `/api/health` 无敏感探活接口。
 - **本地 ⇄ 云端双向无损合并同步（`src/storage/sync.ts`）**：
   - 通过标准 HTTP 接口（`/api/sync/export`、`/api/sync/merge`、`/api/sync/file`）复用云端现有端口与 `WEB_PASSWORD` 登录态。
-  - **事务级 15 表幂等合并**：在 SQLite `BEGIN IMMEDIATE` 事务中按主键与语义唯一键合并双方数据（共有笔记保留更早 `first_seen_at`、已锁定精确时间、最新互动与删除状态，并对图片路径取并集；严格隔离 `web_auth_*` 私有盐值），多次重复同步零重复行。
+  - **事务级 16 表幂等合并**：在 SQLite `BEGIN IMMEDIATE` 事务中按主键与语义唯一键合并双方数据（共有笔记保留更早 `first_seen_at`、已锁定精确时间、最新互动与删除状态，并对图片 URL 按核心图片键自动去重防误报改文；严格隔离 `web_auth_*` 私有盐值），多次重复同步零重复行。
   - **增量文件传输**：仅扫描并并发补齐双方缺失或有变更的 `storage/photos/` 与 `storage/reports/` 文件（严格路径防越权校验），绝不覆盖任何一方的 `.env` 与小红书登录态。
 
 ---

@@ -5,12 +5,12 @@ import type {
   ReviewCalendarDayCell,
   ReviewCalendarMonthData,
 } from '../shared/types.ts';
-import { getLocalDateKey } from '../shared/utils.ts';
+import { getLocalDateKey, nowIso } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { formatStoredNotePublishTime } from './diff-engine.ts';
 
 /**
- * 统一判断某份每日复盘是否存在实质动静（用于日历显示「有 / 无」）
+ * 统一判断某份每日汇总是否存在实质动静（用于小日历显示「有 / 无」）
  */
 export function hasDailyReportActivity(report: DailyAnalyticsReport | null | undefined): boolean {
   if (!report) return false;
@@ -47,7 +47,7 @@ function shiftDateKey(baseDateKey: string, deltaDays: number): string {
 }
 
 /**
- * 构建指定月份的「每日复盘日历」数据（合并已存入本地库的 daily_reports 与实时监控记录）
+ * 构建指定月份的「每日汇总小日历」数据（合并已存入本地库的 daily_reports 与实时监控记录）
  */
 export function buildMonthlyReviewCalendar(
   db: MonitorDatabase,
@@ -165,7 +165,7 @@ export function buildMonthlyReviewCalendar(
 }
 
 /**
- * 构建「多日画像」（近 7 天 / 近 30 天 / 全部）综合行为分析
+ * 构建「复盘分析」（近 7 天 / 近 30 天 / 全部）综合行为分析并持久化存档
  */
 export function buildMultiDayProfileAnalytics(
   db: MonitorDatabase,
@@ -336,9 +336,11 @@ export function buildMultiDayProfileAnalytics(
   const daysMonitored = monitoredDateSet.size;
   const activeDays = activeDateSet.size;
   const quietDays = Math.max(0, daysMonitored - activeDays);
+  const computedAt = nowIso();
 
-  return {
+  const result: MultiDayProfileAnalytics = {
     range,
+    computedAt,
     startDateKey: range === 'all' ? Array.from(monitoredDateSet).sort()[0] || todayKey : startDateKey,
     endDateKey,
     daysMonitored,
@@ -369,4 +371,21 @@ export function buildMultiDayProfileAnalytics(
     ipFootprint,
     topActiveNotes,
   };
+
+  // 将从本地备份与变动记录提取的复盘分析结果持久化存储进本地库
+  db.saveReviewAnalyticsSnapshot(userId, range, result);
+  return result;
+}
+
+/**
+ * 批量刷新并持久化 7 天 / 30 天 / 全部 三个周期的复盘分析快照至本地库
+ */
+export function refreshAllReviewAnalyticsSnapshots(
+  db: MonitorDatabase,
+  userId: string | undefined
+): void {
+  if (!userId) return;
+  buildMultiDayProfileAnalytics(db, userId, '7d');
+  buildMultiDayProfileAnalytics(db, userId, '30d');
+  buildMultiDayProfileAnalytics(db, userId, 'all');
 }

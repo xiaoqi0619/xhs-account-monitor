@@ -10,6 +10,7 @@ import type {
   IpHistoryItem,
   IpHistorySource,
   MonitorEvent,
+  MultiDayProfileAnalytics,
   NoteRevisionItem,
   ProfileFieldHistoryItem,
   ProfileFieldKey,
@@ -22,6 +23,7 @@ import type {
   TimeReconciliationItem,
 } from '../shared/types.ts';
 import {
+  dedupeXhsImageUrls,
   estimateDeletionWindow,
   extractXhsImageKey,
   formatDateTime,
@@ -303,6 +305,14 @@ export class MonitorDatabase {
         PRIMARY KEY (user_id, date_key)
       );
 
+      CREATE TABLE IF NOT EXISTS review_analytics_snapshots (
+        user_id TEXT NOT NULL DEFAULT '',
+        range_key TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        PRIMARY KEY (user_id, range_key)
+      );
+
       CREATE TABLE IF NOT EXISTS patrol_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id TEXT NOT NULL DEFAULT '',
@@ -331,6 +341,29 @@ export class MonitorDatabase {
     this.db.exec(
       "UPDATE profile_snapshots SET desc = '' WHERE TRIM(desc) IN ('还没有简介', '暂时还没有简介', '暂无简介', '还没有填写简介', '这个人很懒，什么都没留下');"
     );
+
+    // 自愈修复：清洗历史上因跨端合并导致的同图不同 CDN 签名重复 URL，防止后续巡检误报改文
+    try {
+      const noteImgRows = this.db
+        .prepare("SELECT note_id, image_urls_json FROM notes WHERE image_urls_json != '[]'")
+        .all() as Array<{ note_id: string; image_urls_json: string }>;
+      const fixImgStmt = this.db.prepare('UPDATE notes SET image_urls_json = ? WHERE note_id = ?');
+      for (const nr of noteImgRows) {
+        try {
+          const parsed = JSON.parse(nr.image_urls_json);
+          if (Array.isArray(parsed) && parsed.length > 1) {
+            const deduped = dedupeXhsImageUrls(parsed);
+            if (deduped.length !== parsed.length) {
+              fixImgStmt.run(JSON.stringify(deduped), nr.note_id);
+            }
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+    } catch {
+      // ignore
+    }
 
     // 兼容升级已有数据库：为旧版 notes 表平滑补充笔记编辑时间字段，并自动回填历史已编辑笔记的精确编辑时间
     const noteCols = new Set(
@@ -2054,27 +2087,6 @@ export class MonitorDatabase {
     return row ? (JSON.parse(row.report_json) as DailyAnalyticsReport) : null;
   }
 
-  listDailyReportDates(
-    userId?: string
-  ): Array<{ dateKey: string; generatedAt: string; isNextDayVerified: boolean }> {
-    const rows = (userId
-      ? this.db
-          .prepare(
-            'SELECT date_key, generated_at, is_next_day_verified FROM daily_reports WHERE user_id = ? ORDER BY date_key DESC LIMIT 60'
-          )
-          .all(userId)
-      : this.db
-          .prepare(
-            'SELECT date_key, generated_at, is_next_day_verified FROM daily_reports ORDER BY date_key DESC LIMIT 60'
-          )
-          .all()) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      dateKey: String(r.date_key),
-      generatedAt: String(r.generated_at),
-      isNextDayVerified: Number(r.is_next_day_verified) === 1,
-    }));
-  }
-
   listDailyReportsInRange(
     startDateKey: string,
     endDateKey: string,
@@ -2400,6 +2412,42 @@ export class MonitorDatabase {
     return map;
   }
 
+  saveReviewAnalyticsSnapshot(
+    userId: string,
+    rangeKey: string,
+    snapshot: MultiDayProfileAnalytics
+  ): void {
+    if (!userId || !rangeKey) return;
+    const computedAt = snapshot.computedAt || nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO review_analytics_snapshots (user_id, range_key, computed_at, snapshot_json)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, range_key) DO UPDATE SET
+           computed_at = excluded.computed_at,
+           snapshot_json = excluded.snapshot_json`
+      )
+      .run(userId, rangeKey, computedAt, JSON.stringify({ ...snapshot, computedAt }));
+  }
+
+  getReviewAnalyticsSnapshot(
+    userId: string,
+    rangeKey: string
+  ): MultiDayProfileAnalytics | null {
+    if (!userId || !rangeKey) return null;
+    const row = this.db
+      .prepare(
+        'SELECT snapshot_json FROM review_analytics_snapshots WHERE user_id = ? AND range_key = ?'
+      )
+      .get(userId, rangeKey) as { snapshot_json: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.snapshot_json) as MultiDayProfileAnalytics;
+    } catch {
+      return null;
+    }
+  }
+
   recordPatrolRun(params: {
     userId?: string;
     runType: string;
@@ -2634,6 +2682,7 @@ export class MonitorDatabase {
            FROM time_reconciliations ORDER BY id ASC`
         ),
         daily_reports: pickAll('SELECT * FROM daily_reports'),
+        review_analytics_snapshots: pickAll('SELECT * FROM review_analytics_snapshots'),
         patrol_runs: pickAll(
           `SELECT user_id, run_type, status, notes_scanned, comments_scanned, events_count,
                   error_msg, date_key, started_at, finished_at
@@ -2678,6 +2727,17 @@ export class MonitorDatabase {
       };
       const merged = Array.from(new Set([...parse(aJson), ...parse(bJson)]));
       return JSON.stringify(merged);
+    };
+    const mergeXhsImageUrlsJson = (aJson: string, bJson: string): string => {
+      const parse = (s: string): string[] => {
+        try {
+          const arr = JSON.parse(s);
+          return Array.isArray(arr) ? arr.map((x) => String(x || '')).filter(Boolean) : [];
+        } catch {
+          return [];
+        }
+      };
+      return JSON.stringify(dedupeXhsImageUrls([...parse(aJson), ...parse(bJson)]));
     };
     const pickEarlierIso = (a: string, b: string): string => {
       if (!a) return b;
@@ -2877,7 +2937,7 @@ export class MonitorDatabase {
             comment_raw: incIsNewer ? asStr(r.comment_raw, '0') : asStr(ex.comment_raw, '0'),
             comment_num: incIsNewer ? asInt(r.comment_num) : asInt(ex.comment_num),
             cover_url: incIsNewer ? asStr(r.cover_url) || asStr(ex.cover_url) : asStr(ex.cover_url) || asStr(r.cover_url),
-            image_urls_json: mergeStringArrayJson(asStr(ex.image_urls_json, '[]'), asStr(r.image_urls_json, '[]')),
+            image_urls_json: mergeXhsImageUrlsJson(asStr(ex.image_urls_json, '[]'), asStr(r.image_urls_json, '[]')),
             local_photo_paths_json: mergeStringArrayJson(
               asStr(ex.local_photo_paths_json, '[]'),
               asStr(r.local_photo_paths_json, '[]')
@@ -3067,7 +3127,7 @@ export class MonitorDatabase {
             target_red_id: asStr(ex.target_red_id) || asStr(r.target_red_id),
             target_nickname: asStr(ex.target_nickname) || asStr(r.target_nickname),
             content: asStr(ex.content) || asStr(r.content),
-            picture_urls_json: mergeStringArrayJson(asStr(ex.picture_urls_json, '[]'), asStr(r.picture_urls_json, '[]')),
+            picture_urls_json: mergeXhsImageUrlsJson(asStr(ex.picture_urls_json, '[]'), asStr(r.picture_urls_json, '[]')),
             local_photo_paths_json: mergeStringArrayJson(
               asStr(ex.local_photo_paths_json, '[]'),
               asStr(r.local_photo_paths_json, '[]')
@@ -3202,6 +3262,33 @@ export class MonitorDatabase {
             (incVer === ex.is_next_day_verified && incAt > ex.generated_at)
           ) {
             upsertStmt.run(uid, dk, incAt, incVer, asStr(r.markdown_path), asStr(r.report_json, '{}'));
+          }
+        }
+      }
+
+      // 5.5 review_analytics_snapshots
+      if (Array.isArray(tables.review_analytics_snapshots)) {
+        const getStmt = this.db.prepare(
+          'SELECT computed_at FROM review_analytics_snapshots WHERE user_id = ? AND range_key = ?'
+        );
+        const upsertStmt = this.db.prepare(`
+          INSERT INTO review_analytics_snapshots (user_id, range_key, computed_at, snapshot_json)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id, range_key) DO UPDATE SET
+            computed_at = excluded.computed_at,
+            snapshot_json = excluded.snapshot_json
+        `);
+        for (const r of tables.review_analytics_snapshots) {
+          const uid = asStr(r.user_id);
+          const rk = asStr(r.range_key);
+          if (!uid || !rk) continue;
+          const ex = getStmt.get(uid, rk) as { computed_at: string } | undefined;
+          const incAt = asStr(r.computed_at, nowIso());
+          if (!ex) {
+            upsertStmt.run(uid, rk, incAt, asStr(r.snapshot_json, '{}'));
+            stats.recordsAdded++;
+          } else if (incAt > ex.computed_at) {
+            upsertStmt.run(uid, rk, incAt, asStr(r.snapshot_json, '{}'));
           }
         }
       }

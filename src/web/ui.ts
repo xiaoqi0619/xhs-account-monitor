@@ -1214,7 +1214,7 @@ export function renderDashboardHtml(): string {
     .password-eye-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
     .password-eye-btn svg { width: 15px; height: 15px; }
 
-    /* Daily Review Calendar & Multi-day Profile Analytics */
+    /* Review Analytics & Daily Summary Mini-Calendar Drawer */
     .review-stack {
       display: flex;
       flex-direction: column;
@@ -1225,39 +1225,54 @@ export function renderDashboardHtml(): string {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 14px;
     }
+    .mini-cal-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .mini-cal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
     .cal-weekdays {
       display: grid;
       grid-template-columns: repeat(7, minmax(0, 1fr));
-      gap: 6px;
-      padding: 10px 14px 0;
+      gap: 4px;
+      padding: 8px 10px 2px;
     }
     .cal-weekday {
       text-align: center;
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-muted);
       padding: 2px 0;
     }
     .review-cal-grid {
       display: grid;
       grid-template-columns: repeat(7, minmax(0, 1fr));
-      gap: 6px;
-      padding: 8px 14px 14px;
+      gap: 4px;
+      padding: 4px 10px 10px;
     }
     .review-cal-blank {
-      min-height: 56px;
+      min-height: 44px;
     }
     .review-cal-cell {
-      min-height: 58px;
-      padding: 7px 8px;
-      border-radius: 8px;
+      min-height: 44px;
+      padding: 5px 6px;
+      border-radius: 7px;
       border: 1px solid var(--border);
-      background: var(--bg-subtle);
+      background: var(--bg-surface);
       color: var(--text-primary);
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      align-items: stretch;
-      text-align: left;
+      align-items: center;
       cursor: pointer;
       font-family: inherit;
       transition: border-color 0.14s, background 0.14s;
@@ -1267,8 +1282,8 @@ export function renderDashboardHtml(): string {
       background: var(--bg-hover);
     }
     .review-cal-cell.has-activity {
-      border-color: rgba(63, 185, 80, 0.34);
-      background: rgba(63, 185, 80, 0.06);
+      border-color: rgba(63, 185, 80, 0.36);
+      background: rgba(63, 185, 80, 0.07);
     }
     .review-cal-cell.is-today {
       box-shadow: inset 0 0 0 1px var(--accent-border);
@@ -1278,39 +1293,28 @@ export function renderDashboardHtml(): string {
       background: var(--accent-soft) !important;
     }
     .review-cal-cell.is-future {
-      opacity: 0.35;
+      opacity: 0.34;
       cursor: default;
       pointer-events: none;
     }
     .cal-day-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       line-height: 1;
-    }
-    .cal-saved-dot {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: var(--accent);
-      opacity: 0.8;
     }
     .cal-day-foot {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 4px;
-      margin-top: 6px;
+      justify-content: center;
+      margin-top: 4px;
     }
     .cal-tag-has {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       color: var(--ok);
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
     }
     .cal-tag-has::before {
       content: "";
@@ -1320,12 +1324,58 @@ export function renderDashboardHtml(): string {
       background: var(--ok);
     }
     .cal-tag-none {
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-muted);
     }
-    .cal-tag-cnt {
-      font-size: 10.5px;
-      color: var(--text-secondary);
+    .daily-day-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .daily-digest-box {
+      padding: 12px 14px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .daily-digest-item {
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text-primary);
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+    .daily-digest-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
+      margin-top: 7px;
+      flex-shrink: 0;
+    }
+    .daily-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .daily-quiet-card {
+      padding: 24px 16px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      text-align: center;
     }
     .hourly-bars {
       display: grid;
@@ -1334,6 +1384,10 @@ export function renderDashboardHtml(): string {
       align-items: end;
       height: 98px;
       padding: 14px 16px 10px;
+    }
+    .drawer-hourly-bars {
+      height: 76px;
+      padding: 10px 12px 8px;
     }
     .hourly-col {
       display: flex;
@@ -1358,17 +1412,6 @@ export function renderDashboardHtml(): string {
       font-size: 10px;
       color: var(--text-muted);
       line-height: 1;
-    }
-    .review-detail-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      padding: 12px 16px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
     }
     .leaderboard-row {
       display: flex;
@@ -1442,15 +1485,18 @@ export function renderDashboardHtml(): string {
     .empty-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
     .empty-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; justify-content: center; }
 
-    /* Slide-over Note Detail Drawer */
+    /* Slide-over Drawers */
     .drawer-mask {
       position: fixed;
       inset: 0;
       background: rgba(0, 0, 0, 0.56);
       backdrop-filter: blur(3px);
-      z-index: 80;
+      z-index: 78;
       display: flex;
       justify-content: flex-end;
+    }
+    .drawer-mask.drawer-top {
+      z-index: 84;
     }
     .drawer-panel {
       width: min(680px, 100vw);
@@ -1742,8 +1788,8 @@ export function renderDashboardHtml(): string {
       .event-time { display: none; }
       .settings-row { grid-template-columns: 1fr; gap: 6px; }
       .review-two-col { grid-template-columns: 1fr; }
-      .review-cal-cell { min-height: 50px; padding: 5px 6px; }
-      .cal-tag-cnt { display: none; }
+      .review-cal-cell { min-height: 40px; padding: 4px; }
+      .daily-kpi-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -1829,7 +1875,7 @@ export function renderDashboardHtml(): string {
         </div>
         <div class="topbar-actions">
           <button type="button" class="btn btn-ghost" id="pauseResumeBtn" onclick="togglePause()">暂停</button>
-          <button type="button" class="btn" id="todaySummaryBtn" onclick="runTodaySummary()">当天汇总</button>
+          <button type="button" class="btn" id="todaySummaryBtn" onclick="openDailySummaryDrawer()">每日汇总</button>
           <button type="button" class="btn" id="fullScanBtn" onclick="runFullScan()">检查全部笔记</button>
           <button type="button" class="btn btn-primary" id="runNowBtn" onclick="runNow()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -1984,139 +2030,25 @@ export function renderDashboardHtml(): string {
               <button type="button" class="seg-btn" value="GENDER_CHANGED" onclick="setCompFilter('GENDER_CHANGED', this)">性别</button>
               <button type="button" class="seg-btn" value="BIO_CHANGED" onclick="setCompFilter('BIO_CHANGED', this)">签名</button>
             </div>
-            <button type="button" class="btn btn-ghost" onclick="loadComparisons()">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-              刷新
-            </button>
           </div>
           <div id="comparisonsList" class="comp-list"></div>
         </section>
 
-        <!-- TAB 3: REVIEW & ANALYTICS (Daily Calendar Review + Multi-Day Profile) -->
+        <!-- TAB 3: REVIEW ANALYTICS (Extracted from Local Archive & Comparisons, Persisted in DB) -->
         <section id="tab-midnight" class="hidden">
           <div class="view-toolbar">
-            <div class="segmented" role="tablist" aria-label="复盘模块">
-              <button type="button" class="seg-btn active" data-rsub="daily" onclick="openReviewSub('daily')">每日复盘</button>
-              <button type="button" class="seg-btn" data-rsub="profile" onclick="openReviewSub('profile')">多日画像</button>
+            <div class="segmented" id="profileRangeSeg" role="tablist" aria-label="复盘周期">
+              <button type="button" class="seg-btn active" data-prange="7d" onclick="setProfileRange('7d', this)">近 7 天</button>
+              <button type="button" class="seg-btn" data-prange="30d" onclick="setProfileRange('30d', this)">近 30 天</button>
+              <button type="button" class="seg-btn" data-prange="all" onclick="setProfileRange('all', this)">全部</button>
             </div>
-            <span class="pill mono" id="midnightMetaPill"></span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="pill accent mono hidden" id="profileSavedMetaPill"></span>
+              <span class="pill mono" id="midnightMetaPill"></span>
+            </div>
           </div>
 
-          <!-- Sub-view A: 每日复盘（日历 + 单日复盘详情 + 推送按键） -->
-          <div id="review-sub-daily" class="review-stack">
-            <div class="panel">
-              <div class="list-header">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span>复盘日历</span>
-                  <div style="display:inline-flex;align-items:center;gap:4px;">
-                    <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(-1)" aria-label="上个月" title="上个月">‹</button>
-                    <span class="mono" id="calMonthLabel" style="font-size:12.5px;min-width:68px;text-align:center;">-</span>
-                    <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(1)" aria-label="下个月" title="下个月">›</button>
-                  </div>
-                  <button type="button" class="btn btn-ghost" style="height:24px;font-size:11.5px;" onclick="jumpCalendarToday()">今天</button>
-                </div>
-                <span class="mono" style="font-size:11.5px;font-weight:400;color:var(--text-muted);" id="calMonthSummary">-</span>
-              </div>
-              <div class="cal-weekdays">
-                <div class="cal-weekday">一</div>
-                <div class="cal-weekday">二</div>
-                <div class="cal-weekday">三</div>
-                <div class="cal-weekday">四</div>
-                <div class="cal-weekday">五</div>
-                <div class="cal-weekday">六</div>
-                <div class="cal-weekday">日</div>
-              </div>
-              <div id="reviewCalendarGrid" class="review-cal-grid"></div>
-            </div>
-
-            <div class="review-detail-bar">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="mono" style="font-size:14px;font-weight:600;" id="dailyDetailDateTitle">-</span>
-                <span class="pill" id="dailyDetailStatusPill">-</span>
-                <span class="pill hidden" id="dailyDetailSavedPill"></span>
-                <input type="hidden" id="reportDateInput" />
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn" id="recalcLocalBtn" onclick="generateReport(false)">刷新复盘</button>
-                <button type="button" class="btn btn-primary" id="recalcOnlineBtn" onclick="generateReport(true)">核对时间</button>
-              </div>
-            </div>
-
-            <div id="reportSummaryStats" class="report-kpi-row hidden"></div>
-
-            <div id="dailyQuietPanel" class="panel hidden">
-              <div class="empty-state" style="padding:36px 20px;">
-                <div class="empty-title">当日无动静</div>
-              </div>
-            </div>
-
-            <div id="dailyActiveModules" class="review-stack hidden">
-              <div class="panel">
-                <div class="list-header">
-                  <span>24 小时活跃分布</span>
-                  <span class="pill mono" id="dailyPeakHourPill">-</span>
-                </div>
-                <div id="dailyHourlyBars" class="hourly-bars"></div>
-              </div>
-
-              <div class="review-two-col">
-                <div class="panel">
-                  <div class="list-header">
-                    <span>当日变动作品</span>
-                    <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyLeaderboardCount">0</span>
-                  </div>
-                  <div id="dailyNoteLeaderboard"></div>
-                </div>
-
-                <div class="panel">
-                  <div class="list-header">
-                    <span>当日动态时间线</span>
-                    <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyTimelineCount">0</span>
-                  </div>
-                  <div id="dailyActivityTimeline" class="event-list"></div>
-                </div>
-              </div>
-            </div>
-
-            <details class="panel collapsible-panel" id="reconcileDetails">
-              <summary class="list-header">
-                <span style="display:inline-flex;align-items:center;gap:6px;">
-                  <span>发布时间核对</span>
-                  <span class="pill warn hidden" id="reconcileWarnBadge"></span>
-                </span>
-                <span class="mono" style="font-weight:400;color:var(--text-muted);" id="reconcileCountLabel">0</span>
-              </summary>
-              <div style="overflow-x:auto;">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th style="width:62px;">类型</th>
-                      <th>内容</th>
-                      <th style="width:146px;">记录时间</th>
-                      <th style="width:140px;">页面显示</th>
-                      <th style="width:176px;">次日核对时间</th>
-                      <th style="width:78px;">延迟</th>
-                      <th style="width:170px;">状态</th>
-                      <th style="width:86px;">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody id="reconcileTbody"></tbody>
-                </table>
-              </div>
-            </details>
-          </div>
-
-          <!-- Sub-view B: 多日画像（近 7 天 / 近 30 天 / 全部） -->
-          <div id="review-sub-profile" class="review-stack hidden">
-            <div class="view-toolbar" style="margin-bottom:0;">
-              <div class="segmented" id="profileRangeSeg" role="tablist" aria-label="画像周期">
-                <button type="button" class="seg-btn active" data-prange="7d" onclick="setProfileRange('7d', this)">近 7 天</button>
-                <button type="button" class="seg-btn" data-prange="30d" onclick="setProfileRange('30d', this)">近 30 天</button>
-                <button type="button" class="seg-btn" data-prange="all" onclick="setProfileRange('all', this)">全部</button>
-              </div>
-              <button type="button" class="btn btn-ghost" onclick="loadProfileAnalytics()">刷新</button>
-            </div>
-
+          <div class="review-stack">
             <div id="profileAnalyticsKpis" class="report-kpi-row"></div>
 
             <div class="panel">
@@ -2559,8 +2491,117 @@ export function renderDashboardHtml(): string {
     </div>
   </div>
 
+  <!-- Slide-Over Daily Summary Mini-Calendar Drawer -->
+  <div id="dailySummaryDrawer" class="drawer-mask hidden" role="dialog" aria-modal="true" aria-label="每日汇总" onclick="if(event.target===this)closeDailySummaryDrawer()">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+          <div style="font-size:14px;font-weight:600;">每日汇总</div>
+          <div style="display:inline-flex;align-items:center;gap:4px;">
+            <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(-1)" aria-label="上个月" title="上个月">‹</button>
+            <span class="mono" id="calMonthLabel" style="font-size:12.5px;min-width:66px;text-align:center;">-</span>
+            <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(1)" aria-label="下个月" title="下个月">›</button>
+          </div>
+          <button type="button" class="btn btn-ghost" style="height:24px;font-size:11.5px;" onclick="jumpCalendarToday()">今天</button>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" onclick="closeDailySummaryDrawer()" aria-label="关闭每日汇总">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <div class="mini-cal-card">
+          <div class="mini-cal-bar">
+            <span>按日查看</span>
+            <span class="mono" id="calMonthSummary">-</span>
+          </div>
+          <div class="cal-weekdays">
+            <div class="cal-weekday">一</div>
+            <div class="cal-weekday">二</div>
+            <div class="cal-weekday">三</div>
+            <div class="cal-weekday">四</div>
+            <div class="cal-weekday">五</div>
+            <div class="cal-weekday">六</div>
+            <div class="cal-weekday">日</div>
+          </div>
+          <div id="reviewCalendarGrid" class="review-cal-grid"></div>
+        </div>
+
+        <div class="daily-day-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="mono" style="font-size:14.5px;font-weight:600;" id="dailyDetailDateTitle">-</span>
+            <span class="pill" id="dailyDetailStatusPill">-</span>
+            <span class="pill hidden" id="dailyDetailSavedPill"></span>
+            <input type="hidden" id="reportDateInput" />
+          </div>
+          <button type="button" class="btn btn-ghost" style="height:26px;font-size:12px;" id="recalcOnlineBtn" onclick="generateReport()">核对时间</button>
+        </div>
+
+        <div id="dailyQuietPanel" class="daily-quiet-card hidden">
+          <div style="font-size:14px;font-weight:600;color:var(--text-primary);">当日无动静</div>
+          <div id="dailyQuietSnapshot" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;"></div>
+        </div>
+
+        <div id="dailyActiveModules" class="review-stack hidden">
+          <div id="dailyDigestBox" class="daily-digest-box"></div>
+          <div id="reportSummaryStats" class="daily-kpi-grid"></div>
+
+          <div class="panel">
+            <div class="list-header">
+              <span>24 小时活跃分布</span>
+              <span class="pill mono" id="dailyPeakHourPill">-</span>
+            </div>
+            <div id="dailyHourlyBars" class="hourly-bars drawer-hourly-bars"></div>
+          </div>
+
+          <div class="panel">
+            <div class="list-header">
+              <span>当日变动作品</span>
+              <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyLeaderboardCount">0</span>
+            </div>
+            <div id="dailyNoteLeaderboard"></div>
+          </div>
+
+          <div class="panel">
+            <div class="list-header">
+              <span>当日动态时间线</span>
+              <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyTimelineCount">0</span>
+            </div>
+            <div id="dailyActivityTimeline" class="event-list"></div>
+          </div>
+        </div>
+
+        <details class="panel collapsible-panel" id="reconcileDetails">
+          <summary class="list-header">
+            <span style="display:inline-flex;align-items:center;gap:6px;">
+              <span>发布时间核对</span>
+              <span class="pill warn hidden" id="reconcileWarnBadge"></span>
+            </span>
+            <span class="mono" style="font-weight:400;color:var(--text-muted);" id="reconcileCountLabel">0</span>
+          </summary>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:54px;">类型</th>
+                  <th>内容</th>
+                  <th style="width:128px;">记录时间</th>
+                  <th style="width:110px;">页面显示</th>
+                  <th style="width:142px;">核对时间</th>
+                  <th style="width:60px;">延迟</th>
+                  <th style="width:110px;">状态</th>
+                  <th style="width:76px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="reconcileTbody"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
   <!-- Slide-Over Note Detail Drawer -->
-  <div id="noteDrawer" class="drawer-mask hidden" role="dialog" aria-modal="true" aria-label="作品存档详情" onclick="if(event.target===this)closeDrawer()">
+  <div id="noteDrawer" class="drawer-mask drawer-top hidden" role="dialog" aria-modal="true" aria-label="作品存档详情" onclick="if(event.target===this)closeDrawer()">
     <div class="drawer-panel">
       <div class="drawer-header">
         <div style="min-width:0;">
@@ -2673,7 +2714,6 @@ export function renderDashboardHtml(): string {
     let activeTab = 'overview';
     let activeCompFilter = 'ALL';
     let activeArchiveSub = 'notes';
-    let activeReviewSub = 'daily';
     let activeProfileRange = '7d';
     let selectedReviewDate = '';
     let calendarMonthKey = '';
@@ -2706,7 +2746,7 @@ export function renderDashboardHtml(): string {
     const TAB_META = {
       overview: { title: '概览', tip: '' },
       comparisons: { title: '变动记录', tip: '记录删帖、改文、新评论、删评论、换头像、IP 及资料变动的大概时间与前后内容' },
-      midnight: { title: '复盘分析', tip: '按日历查看本地库存档的每日复盘（有/无动静一目了然），也可切换多日画像查看作息与互动常客' },
+      midnight: { title: '复盘分析', tip: '从本地备份与变动记录自动提取并持久化存档，按 7 天 / 30 天 / 全部周期分析作息、互动常客与足迹轨迹' },
       archive: { title: '本地备份', tip: '所有笔记图片、评论、头像、IP 与资料记录均保存在本地，原帖删除后仍可随时查看' },
       settings: { title: '设置', tip: '' }
     };
@@ -2747,6 +2787,7 @@ export function renderDashboardHtml(): string {
     let serverClockOffsetMs = 0;
     let lastAutoTriggeredTarget = '';
     let lastActiveTargetUid = '';
+    let lastSeenDataVersion = '';
 
     function fmtClockHMS(iso) {
       if (!iso) return '--:--:--';
@@ -2961,33 +3002,25 @@ export function renderDashboardHtml(): string {
       }
 
       if (name === 'comparisons') loadComparisons();
-      if (name === 'midnight') {
-        if (activeReviewSub === 'profile') {
-          loadProfileAnalytics();
-        } else {
-          loadReviewCalendar();
-          loadDailyReport();
-        }
-      }
+      if (name === 'midnight') loadProfileAnalytics();
       if (name === 'archive') {
         if (activeArchiveSub === 'notes') loadArchiveNotes();
         else renderArchiveSideViews();
       }
     }
 
-    function openReviewSub(sub) {
-      activeReviewSub = sub === 'profile' ? 'profile' : 'daily';
-      document.querySelectorAll('[data-rsub]').forEach(function(b) {
-        b.classList.toggle('active', b.dataset.rsub === activeReviewSub);
-      });
-      document.getElementById('review-sub-daily').classList.toggle('hidden', activeReviewSub !== 'daily');
-      document.getElementById('review-sub-profile').classList.toggle('hidden', activeReviewSub !== 'profile');
-      if (activeReviewSub === 'profile') {
-        loadProfileAnalytics();
-      } else {
-        loadReviewCalendar();
-        loadDailyReport();
-      }
+    function openDailySummaryDrawer(dateKeyOpt) {
+      const todayKey = getFallbackTodayKey();
+      const target = dateKeyOpt || selectedReviewDate || todayKey;
+      selectedReviewDate = target;
+      calendarMonthKey = target.slice(0, 7);
+      document.getElementById('dailySummaryDrawer').classList.remove('hidden');
+      loadReviewCalendar();
+      loadDailyReport(target);
+    }
+
+    function closeDailySummaryDrawer() {
+      document.getElementById('dailySummaryDrawer').classList.add('hidden');
     }
 
     function setProfileRange(range, btn) {
@@ -3164,16 +3197,27 @@ export function renderDashboardHtml(): string {
 
         const cfgUidMatch = String(cfg.targetProfileUrl || '').match(/\\/user\\/profile\\/([a-zA-Z0-9_-]+)/);
         const curTargetUid = (cfgUidMatch && cfgUidMatch[1]) || (prof && prof.userId) || '';
-        if (lastActiveTargetUid && curTargetUid && lastActiveTargetUid !== curTargetUid) {
-          cachedNotes = [];
-          lastAutoTriggeredTarget = '';
+        const targetSwitched = Boolean(lastActiveTargetUid && curTargetUid && lastActiveTargetUid !== curTargetUid);
+        const curDataVersion =
+          (st.totalRuns || 0) + '|' +
+          (st.lastSuccessAt || '') + '|' +
+          (stats.totalNotes || 0) + '|' +
+          (stats.totalComments || 0) + '|' +
+          (stats.comparisonsCount || 0) + '|' +
+          (stats.reconciliationsCount || 0);
+        const dataUpdated = Boolean(lastSeenDataVersion && lastSeenDataVersion !== curDataVersion);
+        lastSeenDataVersion = curDataVersion;
+        if (targetSwitched || dataUpdated) {
+          if (targetSwitched) {
+            cachedNotes = [];
+            lastAutoTriggeredTarget = '';
+          }
           if (activeTab === 'comparisons') loadComparisons();
-          if (activeTab === 'midnight') {
-            if (activeReviewSub === 'profile') loadProfileAnalytics();
-            else {
-              loadReviewCalendar();
-              loadDailyReport();
-            }
+          if (activeTab === 'midnight') loadProfileAnalytics();
+          const dailyDr = document.getElementById('dailySummaryDrawer');
+          if (dailyDr && !dailyDr.classList.contains('hidden')) {
+            loadReviewCalendar();
+            loadDailyReport();
           }
           if (activeTab === 'archive' && activeArchiveSub === 'notes') loadArchiveNotes();
         }
@@ -3543,7 +3587,7 @@ export function renderDashboardHtml(): string {
       if (lbl) lbl.textContent = cal.monthKey;
       const sumEl = document.getElementById('calMonthSummary');
       if (sumEl && cal.summary) {
-        sumEl.textContent = '有动静 ' + cal.summary.activeDays + ' 天 · 无动静 ' + cal.summary.quietDays + ' 天 · 已存档 ' + cal.summary.savedReportsCount + ' 天';
+        sumEl.textContent = '有动静 ' + cal.summary.activeDays + ' 天 · 无动静 ' + cal.summary.quietDays + ' 天';
       }
 
       const grid = document.getElementById('reviewCalendarGrid');
@@ -3567,11 +3611,11 @@ export function renderDashboardHtml(): string {
         const tagHtml = cell.inFuture
           ? '<span class="cal-tag-none">-</span>'
           : (cell.hasActivity
-            ? '<span class="cal-tag-has">有</span>' + (cell.activityCount > 0 ? '<span class="cal-tag-cnt mono">' + cell.activityCount + '</span>' : '')
+            ? '<span class="cal-tag-has">有</span>'
             : '<span class="cal-tag-none">无</span>');
         const tipTitle = cell.summaryHint ? (' title="' + esc(cell.dateKey + ' · ' + cell.summaryHint) + '"') : (' title="' + esc(cell.dateKey) + '"');
         return '<button type="button" class="' + cls + '"' + tipTitle + ' onclick="selectReviewDate(\\'' + esc(cell.dateKey) + '\\')">' +
-          '<div class="cal-day-head"><span class="mono">' + cell.day + '</span>' + (cell.hasSavedReport ? '<span class="cal-saved-dot" title="已存入本地库"></span>' : '') + '</div>' +
+          '<div class="cal-day-head"><span class="mono">' + cell.day + '</span></div>' +
           '<div class="cal-day-foot">' + tagHtml + '</div>' +
         '</button>';
       }).join('');
@@ -3625,36 +3669,41 @@ export function renderDashboardHtml(): string {
 
       const savedPill = document.getElementById('dailyDetailSavedPill');
       if (savedPill) {
-        if (rep) {
-          savedPill.textContent = rep.isNextDayVerified ? '0点已核对 · 本地已存档' : '本地已存档';
+        if (rep && rep.isNextDayVerified) {
+          savedPill.textContent = '0点已核对';
           savedPill.className = 'pill accent';
         } else {
           savedPill.classList.add('hidden');
         }
       }
 
-      const statsEl = document.getElementById('reportSummaryStats');
-      if (rep) {
+      const quietPanel = document.getElementById('dailyQuietPanel');
+      const quietSnap = document.getElementById('dailyQuietSnapshot');
+      const activeWrap = document.getElementById('dailyActiveModules');
+      if (hasAct && rep) {
+        quietPanel.classList.add('hidden');
+        activeWrap.classList.remove('hidden');
+
         const c = rep.counts || {};
         const a = rep.account || {};
         const ipText = (c.ipChanges || 0) > 0
           ? ((a.ipLocationStart || '?') + ' → ' + (a.ipLocationEnd || '?'))
           : (a.ipLocationEnd || a.ipLocationStart || '-');
-        statsEl.classList.remove('hidden');
+
+        const digestEl = document.getElementById('dailyDigestBox');
+        const insightList = Array.isArray(rep.insights) && rep.insights.length > 0
+          ? rep.insights
+          : (rep.summaryText ? [rep.summaryText] : []);
+        digestEl.innerHTML = insightList.map(function(line) {
+          return '<div class="daily-digest-item"><span class="daily-digest-dot"></span><span>' + esc(line) + '</span></div>';
+        }).join('');
+
+        const statsEl = document.getElementById('reportSummaryStats');
         statsEl.innerHTML =
           '<div class="mini-stat"><div class="mini-stat-lbl">关注 / 粉丝净变</div><div class="mini-stat-val num">' + esc(fmtSigned(a.followsNet)) + ' / ' + esc(fmtSigned(a.fansNet)) + '</div></div>' +
           '<div class="mini-stat"><div class="mini-stat-lbl">总赞藏净变</div><div class="mini-stat-val num">' + esc(fmtSigned(a.interactionNet)) + '</div></div>' +
           '<div class="mini-stat"><div class="mini-stat-lbl">笔记 / 评论变动</div><div class="mini-stat-val num">' + ((c.newNotes || 0) + (c.updatedNotes || 0) + (c.deletedNotes || 0)) + ' / ' + ((c.newComments || 0) + (c.deletedComments || 0)) + '</div></div>' +
-          '<div class="mini-stat"><div class="mini-stat-lbl">IP 属地 · 检查</div><div class="mini-stat-val" style="font-size:14px;">' + esc(ipText) + ' · ' + (c.patrolRuns || 0) + '次</div></div>';
-      } else {
-        statsEl.classList.add('hidden');
-      }
-
-      const quietPanel = document.getElementById('dailyQuietPanel');
-      const activeWrap = document.getElementById('dailyActiveModules');
-      if (hasAct && rep) {
-        quietPanel.classList.add('hidden');
-        activeWrap.classList.remove('hidden');
+          '<div class="mini-stat"><div class="mini-stat-lbl">IP 属地 · 巡检</div><div class="mini-stat-val" style="font-size:13.5px;">' + esc(ipText) + ' · ' + (c.patrolRuns || 0) + '次</div></div>';
 
         document.getElementById('dailyPeakHourPill').textContent = rep.peakHoursText || '-';
         document.getElementById('dailyHourlyBars').innerHTML = renderHourlyBarsHtml(rep.hourlyActivity);
@@ -3707,6 +3756,18 @@ export function renderDashboardHtml(): string {
       } else {
         activeWrap.classList.add('hidden');
         quietPanel.classList.remove('hidden');
+        if (quietSnap) {
+          if (rep && rep.counts) {
+            const a = rep.account || {};
+            const chips = [];
+            if (rep.counts.patrolRuns > 0) chips.push('<span class="pill mono">巡检 ' + rep.counts.patrolRuns + ' 次</span>');
+            if (a.ipLocationEnd || a.ipLocationStart) chips.push('<span class="pill">IP ' + esc(a.ipLocationEnd || a.ipLocationStart) + '</span>');
+            if (a.fansEnd > 0 || a.followsEnd > 0) chips.push('<span class="pill mono">关注 ' + (a.followsEnd || 0) + ' · 粉丝 ' + (a.fansEnd || 0) + '</span>');
+            quietSnap.innerHTML = chips.join('');
+          } else {
+            quietSnap.innerHTML = '';
+          }
+        }
       }
 
       // 发布时间核对（折叠区块）
@@ -3759,6 +3820,16 @@ export function renderDashboardHtml(): string {
       const a = res.analytics;
       const acc = a.accountSummary || {};
       const hab = a.contentHabits || {};
+
+      const savedPill = document.getElementById('profileSavedMetaPill');
+      if (savedPill) {
+        if (a.computedAt) {
+          savedPill.textContent = '已存档 · ' + fmtTime(a.computedAt).slice(5);
+          savedPill.classList.remove('hidden');
+        } else {
+          savedPill.classList.add('hidden');
+        }
+      }
 
       document.getElementById('profileAnalyticsKpis').innerHTML =
         '<div class="mini-stat"><div class="mini-stat-lbl">有动静 / 监控天数</div><div class="mini-stat-val num">' + (a.activeDays || 0) + ' / ' + (a.daysMonitored || 0) + '</div></div>' +
@@ -3823,25 +3894,29 @@ export function renderDashboardHtml(): string {
       }
     }
 
-    async function generateReport(refreshOnline) {
+    async function generateReport() {
       const dateKey = selectedReviewDate || document.getElementById('reportDateInput').value || getFallbackTodayKey();
-      const btn = document.getElementById(refreshOnline ? 'recalcOnlineBtn' : 'recalcLocalBtn');
-      const oldText = btn.textContent;
-      btn.disabled = true;
-      btn.textContent = refreshOnline ? '核对中...' : '复盘中...';
+      const btn = document.getElementById('recalcOnlineBtn');
+      const oldText = btn ? btn.textContent : '核对时间';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '核对中...';
+      }
       try {
         const res = await fetch('/api/daily-report/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dateKey, refreshOnline })
+          body: JSON.stringify({ dateKey, refreshOnline: true })
         }).then(function(r) { return r.json(); });
-        showToast(res.message || '每日复盘已更新', res.ok ? 'ok' : 'danger');
+        showToast(res.message || '每日汇总已更新', res.ok ? 'ok' : 'danger');
         await loadReviewCalendar();
         await loadDailyReport(dateKey);
         loadOverview();
       } finally {
-        btn.disabled = false;
-        btn.textContent = oldText;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = oldText;
+        }
       }
     }
 
@@ -4090,31 +4165,6 @@ export function renderDashboardHtml(): string {
       }).then(function(r) { return r.json(); });
       showToast(res.message || '已开始检查全部笔记', 'ok');
       setTimeout(loadOverview, 500);
-    }
-
-    async function runTodaySummary() {
-      const btn = document.getElementById('todaySummaryBtn');
-      const oldText = btn.textContent;
-      btn.disabled = true;
-      btn.textContent = '汇总中...';
-      try {
-        const todayKey = getFallbackTodayKey();
-        const res = await fetch('/api/daily-report/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dateKey: todayKey, refreshOnline: false })
-        }).then(function(r) { return r.json(); });
-        selectedReviewDate = todayKey;
-        calendarMonthKey = todayKey.slice(0, 7);
-        activeReviewSub = 'daily';
-        switchTab('midnight');
-        openReviewSub('daily');
-        loadOverview();
-        showToast(res.ok ? '当天复盘已更新并存入本地库' : (res.message || '复盘失败'), res.ok ? 'ok' : 'danger');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = oldText;
-      }
     }
 
     async function togglePause() {
@@ -4488,13 +4538,12 @@ export function renderDashboardHtml(): string {
             loadOverview();
             if (activeTab === 'archive') loadArchiveNotes();
             if (activeTab === 'comparisons') loadComparisons();
-            if (activeTab === 'midnight') {
-            if (activeReviewSub === 'profile') loadProfileAnalytics();
-            else {
+            if (activeTab === 'midnight') loadProfileAnalytics();
+            const dailyDr = document.getElementById('dailySummaryDrawer');
+            if (dailyDr && !dailyDr.classList.contains('hidden')) {
               loadReviewCalendar();
               loadDailyReport();
             }
-          }
           }
         }
       } catch (e) {
@@ -4786,6 +4835,7 @@ export function renderDashboardHtml(): string {
         if (!document.getElementById('confirmDialog').classList.contains('hidden')) return closeConfirm(false);
         if (!document.getElementById('cloudLoginModal').classList.contains('hidden')) return closeCloudLoginModal();
         if (!document.getElementById('noteDrawer').classList.contains('hidden')) return closeDrawer();
+        if (!document.getElementById('dailySummaryDrawer').classList.contains('hidden')) return closeDailySummaryDrawer();
         return;
       }
       if (!document.getElementById('lightbox').classList.contains('hidden')) {
@@ -4809,7 +4859,7 @@ export function renderDashboardHtml(): string {
     function handleInitialHash() {
       const h = location.hash || '';
       if (h === '#daily') {
-        switchTab('midnight');
+        openDailySummaryDrawer();
       } else if (h.startsWith('#note-') && h.length > 6) {
         openNoteDetail(h.slice(6));
       }

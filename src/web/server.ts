@@ -307,7 +307,7 @@ export function createWebApp(
     return c.json({ ok: true, records });
   });
 
-  // 4. 每日复盘日历、单日复盘详情、一键推送与多日画像 API
+  // 4. 每日汇总日历、单日详情与复盘分析 API
   app.get('/api/daily-report/calendar', (c) => {
     const monthKey = c.req.query('month') || undefined;
     const activeUserId = getActiveUserId();
@@ -319,12 +319,14 @@ export function createWebApp(
     const range = c.req.query('range') || '7d';
     const activeUserId = getActiveUserId();
     const analytics = buildMultiDayProfileAnalytics(db, activeUserId, range);
-    return c.json({ ok: true, analytics });
+    const savedSnapshot = activeUserId
+      ? db.getReviewAnalyticsSnapshot(activeUserId, analytics.range)
+      : null;
+    return c.json({ ok: true, analytics: savedSnapshot || analytics });
   });
 
   app.get('/api/daily-report', (c) => {
     const todayKey = getLocalDateKey();
-    const yesterdayKey = getYesterdayDateKey();
     const dateKey = c.req.query('date') || todayKey;
     const activeUserId = getActiveUserId();
 
@@ -367,21 +369,18 @@ export function createWebApp(
       };
     }
 
-    const availableDates = activeUserId ? db.listDailyReportDates(activeUserId) : [];
     const reconciliations = activeUserId ? db.getTimeReconciliations(dateKey, activeUserId) : [];
     return c.json({
       ok: true,
       dateKey,
       todayKey,
-      yesterdayKey,
       hasActivity: hasDailyReportActivity(report),
       report,
       reconciliations,
-      availableDates,
     });
   });
 
-  // 手动触发某天复盘与时间对照（存入本地库，不重复触发自动推送）
+  // 手动触发某天时间核对与每日汇总（不重复触发自动推送）
   app.post('/api/daily-report/generate', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       dateKey?: string;

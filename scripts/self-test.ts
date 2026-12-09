@@ -12,6 +12,7 @@ import {
 import {
   buildMonthlyReviewCalendar,
   buildMultiDayProfileAnalytics,
+  refreshAllReviewAnalyticsSnapshots,
 } from '../src/engine/analytics.ts';
 import { processCollectResult } from '../src/engine/diff-engine.ts';
 import {
@@ -555,7 +556,7 @@ async function runSelfTest(): Promise<void> {
     assert.ok(htmlBody.includes('ipHistoryTbody'), 'Web 控制台页面应包含 IP 属地历史存档表');
     assert.ok(htmlBody.includes('profileHistoryTbody'), 'Web 控制台页面应包含资料变更历史存档表');
     assert.ok(htmlBody.includes('nextRunCard') && htmlBody.includes('cdTimer'), 'Web 控制台应包含独立的下次监控倒计时模块');
-    assert.ok(htmlBody.includes('当天汇总'), '顶部按钮应改为通俗名称「当天汇总」');
+    assert.ok(htmlBody.includes('每日汇总') && htmlBody.includes('openDailySummaryDrawer'), '顶部按钮应为「每日汇总」并打开侧滑小日历抽屉');
     assert.ok(htmlBody.includes('检查全部笔记') && htmlBody.includes('fullScanBtn'), '顶部应包含「检查全部笔记」按钮');
     assert.ok(
       htmlBody.includes('cfg_lightCheckMinMinutes') &&
@@ -564,8 +565,10 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_nightModeEnabled') &&
         htmlBody.includes('cfg_nightModePushEnabled') &&
         htmlBody.includes('cfg_pushDailyReportToBark') &&
+        htmlBody.includes('dailySummaryDrawer') &&
+        htmlBody.includes('dailyDigestBox') &&
         htmlBody.includes('reviewCalendarGrid') &&
-        htmlBody.includes('review-sub-profile') &&
+        htmlBody.includes('profileSavedMetaPill') &&
         htmlBody.includes('profileTopCommentersTbody') &&
         htmlBody.includes('resetBurstExtraAutoBtn') &&
         htmlBody.includes('togglePasswordVisibility') &&
@@ -588,7 +591,11 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('logoutBtn') &&
         htmlBody.includes('testQqMail') &&
         htmlBody.includes('floatingTip'),
-      '设置页与控制台应开放三态分层区间、QQ 邮箱通知、云端扫码/Cookie 同步与防遮挡悬浮提示层'
+      '设置页与控制台应开放三态分层区间、每日汇总侧滑日历、持久化复盘分析、QQ 邮箱通知、云端扫码/Cookie 同步与防遮挡悬浮提示层'
+    );
+    assert.ok(
+      !htmlBody.includes('review-sub-daily') && !htmlBody.includes('review-sub-profile') && !htmlBody.includes('多日画像'),
+      '复盘分析页应已移除每日复盘子标签并将多日画像直接命名为复盘分析'
     );
     assert.ok(!htmlBody.includes('cfg_qqMailTo'), '设置页应已完全移除收件邮箱选项');
     assert.ok(
@@ -1255,10 +1262,12 @@ async function runSelfTest(): Promise<void> {
       const localSharedNote = localSyncDb.getNote('sync_note_shared')!;
       localSyncDb.upsertNote({
         ...localSharedNote,
+        imageUrls: ['https://sns-webpic-qc.xhscdn.com/209906010100/aaa/shared_same_key!nd_dft_wlteh_webp_3'],
         verifiedPublishMs: new Date(2099, 5, 1, 12, 0, 0).getTime(),
         verifiedTimeText: '2099-06-01 12:00:00',
         localPhotoPaths: ['/photos/notes/sync_note_shared/img_1.webp'],
       });
+      refreshAllReviewAnalyticsSnapshots(localSyncDb, 'sync_uid_001');
 
       // 写入本地测试图片与图文备份 JSON
       const localDelDir = path.join(localSyncStorage, 'photos', 'notes', 'sync_note_local_deleted');
@@ -1303,8 +1312,11 @@ async function runSelfTest(): Promise<void> {
               collectedNum: 20,
               commentRaw: '1',
               commentNum: 1,
-              coverUrl: 'https://example.com/s1.webp',
-              imageUrls: ['https://example.com/s1.webp', 'https://example.com/s2.webp'],
+              coverUrl: 'https://sns-webpic-qc.xhscdn.com/209906020900/bbb/shared_same_key!nd_dft_wlteh_webp_3',
+              imageUrls: [
+                'https://sns-webpic-qc.xhscdn.com/209906020900/bbb/shared_same_key!nd_dft_wlteh_webp_3',
+                'https://sns-webpic-qc.xhscdn.com/209906020900/ccc/shared_img_2!nd_dft_wlteh_webp_3',
+              ],
               detailLoaded: true,
             },
             {
@@ -1425,7 +1437,16 @@ async function runSelfTest(): Promise<void> {
           ['/photos/notes/sync_note_shared/img_1.webp', '/photos/notes/sync_note_shared/img_2.webp'],
           '共有帖图片路径必须取双方并集'
         );
+        assert.equal(
+          shared.imageUrls.length,
+          2,
+          '共有帖在本地与云端带不同临时签名 URL 时必须按图片核心 key 去重（1张共有同图 + 1张云端第2图 = 2张，绝不膨胀为3张）'
+        );
       }
+      assert.ok(
+        cloudSyncDb.getReviewAnalyticsSnapshot('sync_uid_001', 'all'),
+        '复盘分析快照应随双向同步一并同步到云端'
+      );
 
       // 校验双方硬盘上的图片字节完全一致
       assert.equal(
@@ -1724,21 +1745,25 @@ async function runSelfTest(): Promise<void> {
       true
     );
 
-    // 11.3 多日画像聚合（作息规律 + 互动常客榜 + IP 足迹 + 活跃作品）
+    // 11.3 复盘分析提取与本地库持久化存储（作息规律 + 互动常客榜 + IP 足迹 + 活跃作品）
     const profileAnalytics = buildMultiDayProfileAnalytics(db, 'test_uid_001', 'all', '2099-05-10');
-    assert.ok(profileAnalytics.daysMonitored >= 2, '多日画像应统计全部已监控天数');
-    assert.ok(profileAnalytics.activeDays >= 1, '多日画像应统计有动静天数');
-    assert.ok(profileAnalytics.topCommenters.length >= 1, '多日画像应聚合出互动常客榜');
-    assert.ok(profileAnalytics.ipFootprint.length >= 2, '多日画像应汇总历史 IP 城市足迹');
-    assert.ok(profileAnalytics.topActiveNotes.length >= 1, '多日画像应汇总高频互动作品');
+    assert.ok(profileAnalytics.daysMonitored >= 2, '复盘分析应统计全部已监控天数');
+    assert.ok(profileAnalytics.activeDays >= 1, '复盘分析应统计有动静天数');
+    assert.ok(profileAnalytics.topCommenters.length >= 1, '复盘分析应聚合出互动常客榜');
+    assert.ok(profileAnalytics.ipFootprint.length >= 2, '复盘分析应汇总历史 IP 城市足迹');
+    assert.ok(profileAnalytics.topActiveNotes.length >= 1, '复盘分析应汇总高频互动作品');
+    const savedAllSnapshot = db.getReviewAnalyticsSnapshot('test_uid_001', 'all');
+    assert.ok(savedAllSnapshot && savedAllSnapshot.computedAt, '复盘分析结果必须持久化存储到 review_analytics_snapshots 表');
+    assert.equal(savedAllSnapshot.activeDays, profileAnalytics.activeDays);
 
     const rProfileApi = await app.request('/api/analytics/profile?range=all');
     assert.equal(rProfileApi.status, 200);
     const profileApiJson = (await rProfileApi.json()) as {
       ok: boolean;
-      analytics: { topCommenters: unknown[]; ipFootprint: unknown[] };
+      analytics: { computedAt?: string; topCommenters: unknown[]; ipFootprint: unknown[] };
     };
     assert.equal(profileApiJson.ok, true);
+    assert.ok(profileApiJson.analytics.computedAt, '复盘分析 API 应返回持久化存档时间 computedAt');
     assert.ok(profileApiJson.analytics.topCommenters.length >= 1);
 
     // 顺手清理测试生成的 2099-05-02 日报文件
@@ -1747,10 +1772,196 @@ async function runSelfTest(): Promise<void> {
       path.join(REPORTS_DIR, 'daily-report-2099-05-02.json')
     );
 
-    console.log('✓ [通过] 11. 完整复盘版（日历有/无动静、本地库存储、多日画像与每日复盘推送接口）');
+    console.log('✓ [通过] 11. 每日汇总日历 + 复盘分析持久化存储 & 00:02 推送规则校验');
+
+    // ------------------------------------------------------------------
+    // 测试 12：防误报改文回归测试（CDN 签名 URL 去重 + 历史早年编辑静默回填 vs 真实新编辑）
+    // ------------------------------------------------------------------
+    const editDb = new MonitorDatabase(':memory:');
+    try {
+      const editCfg: AppConfig = {
+        ...testConfig,
+        targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/edit_uid_001',
+      };
+      const editProfile = {
+        userId: 'edit_uid_001',
+        redId: 'edit_red_1',
+        nickname: '防误报测试号',
+        gender: '女',
+        avatar: 'https://sns-avatar-qc.xhscdn.com/avatar/edit_av_1.jpg',
+        desc: '签名',
+        ipLocation: '上海',
+        followsRaw: '10',
+        followsNum: 10,
+        fansRaw: '20',
+        fansNum: 20,
+        interactionRaw: '30',
+        interactionNum: 30,
+      };
+      const tBaseline = new Date(2099, 6, 10, 10, 0, 0).toISOString();
+      await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [
+            {
+              noteId: 'edit_n1',
+              xsecToken: 'tok_e1',
+              title: '普通日常',
+              desc: '原文内容\r\n第二行',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              updatedAt: null, // 首次建档时详情未拿到历史编辑时间
+              renderedTimeText: '2099-06-01',
+              ipLocation: '上海',
+              likedRaw: '5',
+              likedNum: 5,
+              collectedRaw: '1',
+              collectedNum: 1,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://sns-webpic-qc.xhscdn.com/209907100100/sig1/same_img_key_1!nd_dft_wlteh_webp_3',
+              imageUrls: [
+                'https://sns-webpic-qc.xhscdn.com/209907100100/sig1/same_img_key_1!nd_dft_wlteh_webp_3',
+              ],
+              detailLoaded: true,
+            },
+          ],
+          noteComments: new Map(),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tBaseline }
+      );
+
+      // 模拟旧库曾因同步被写入两条不同签名的同图 URL（制造真实线上误报现场）
+      const polluted = editDb.getNote('edit_n1')!;
+      editDb.upsertNote({
+        ...polluted,
+        imageUrls: [
+          'https://sns-webpic-qc.xhscdn.com/209907100100/sig1/same_img_key_1!nd_dft_wlteh_webp_3',
+          'https://sns-webpic-qc.xhscdn.com/209907100230/sig2/same_img_key_1!nd_dft_wlteh_webp_3',
+        ],
+      });
+
+      // 12.1 下一轮巡检：正文仅换行符差异 + 图片仅换了第 3 套 CDN 签名 + 首次读出建档前早年的历史编辑时间（2099-06-20）
+      const tPatrolNoEdit = new Date(2099, 6, 10, 11, 0, 0).toISOString();
+      const historicalEditMs = new Date(2099, 5, 20, 15, 30, 0).getTime();
+      const noFalseEditRes = await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [
+            {
+              noteId: 'edit_n1',
+              xsecToken: 'tok_e1',
+              title: '普通日常',
+              desc: '原文内容\n第二行 ',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              updatedAt: historicalEditMs,
+              renderedTimeText: '编辑于 2099-06-20 上海',
+              ipLocation: '上海',
+              likedRaw: '5',
+              likedNum: 5,
+              collectedRaw: '1',
+              collectedNum: 1,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://sns-webpic-qc.xhscdn.com/209907101100/sig3/same_img_key_1!nd_dft_wlteh_webp_3',
+              imageUrls: [
+                'https://sns-webpic-qc.xhscdn.com/209907101100/sig3/same_img_key_1!nd_dft_wlteh_webp_3',
+              ],
+              detailLoaded: true,
+            },
+          ],
+          noteComments: new Map(),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tPatrolNoEdit }
+      );
+      assert.equal(
+        noFalseEditRes.events.filter((e) => e.eventType === 'NOTE_UPDATED').length,
+        0,
+        '同图 CDN 签名变化与建档前历史编辑时间回填绝不能误报改文'
+      );
+      assert.equal(
+        noFalseEditRes.comparisons.filter((c) => c.compareType === 'NOTE_EDITED').length,
+        0,
+        '同图 CDN 签名变化与建档前历史编辑时间回填绝不能写入 NOTE_EDITED 对比记录'
+      );
+      const afterBackfill = editDb.getNote('edit_n1')!;
+      assert.equal(
+        afterBackfill.lastEditedTimeText,
+        '2099-06-20 15:30:00',
+        '建档前历史编辑时间应静默补全到 notes.lastEditedTimeText'
+      );
+      assert.equal(afterBackfill.editCount, 0, '静默回填历史编辑时间不应增加监控期编辑次数');
+
+      // 12.2 真正发生新编辑（平台返回新的精确编辑时间 2099-07-10 11:42:08 + 正文修改）-> 必须准确记录
+      const tPatrolRealEdit = new Date(2099, 6, 10, 12, 0, 0).toISOString();
+      const realEditMs = new Date(2099, 6, 10, 11, 42, 8).getTime();
+      const realEditRes = await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [
+            {
+              noteId: 'edit_n1',
+              xsecToken: 'tok_e1',
+              title: '普通日常',
+              desc: '原文内容\n第二行（已补充新想法）',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              updatedAt: realEditMs,
+              renderedTimeText: '编辑于 11:42 上海',
+              ipLocation: '上海',
+              likedRaw: '5',
+              likedNum: 5,
+              collectedRaw: '1',
+              collectedNum: 1,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://sns-webpic-qc.xhscdn.com/209907101200/sig4/same_img_key_1!nd_dft_wlteh_webp_3',
+              imageUrls: [
+                'https://sns-webpic-qc.xhscdn.com/209907101200/sig4/same_img_key_1!nd_dft_wlteh_webp_3',
+              ],
+              detailLoaded: true,
+            },
+          ],
+          noteComments: new Map(),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tPatrolRealEdit }
+      );
+      assert.equal(
+        realEditRes.events.filter((e) => e.eventType === 'NOTE_UPDATED').length,
+        1,
+        '真实编辑必须准确触发 1 条 NOTE_UPDATED 事件'
+      );
+      const realEditComp = realEditRes.comparisons.find((c) => c.compareType === 'NOTE_EDITED');
+      assert.ok(
+        realEditComp && realEditComp.estimatedActionTimeText.includes('2099-07-10 11:42:08'),
+        '真实编辑对比记录必须附带小红书平台留下的准确编辑时间'
+      );
+      assert.equal(editDb.getNote('edit_n1')?.lastEditedTimeText, '2099-07-10 11:42:08');
+      assert.equal(editDb.getNoteRevisions('edit_n1').length, 1);
+    } finally {
+      editDb.close();
+      cleanupPaths.push(
+        path.join(LOGS_DIR, 'events-2099-07-10.jsonl'),
+        path.join(LOGS_DIR, 'comparisons-2099-07-10.jsonl')
+      );
+    }
+    console.log('✓ [通过] 12. 防误报改文回归测试（同图 CDN 签名去重 + 建档前历史编辑静默回填 + 真实编辑精准记录）');
 
     console.log('==============================================================');
-    console.log('  全部 11 大核心测试场景 100% 通过！');
+    console.log('  全部 12 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

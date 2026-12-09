@@ -523,6 +523,7 @@ export type AnalyticsRangeKey = '7d' | '30d' | 'all';
 
 export interface MultiDayProfileAnalytics {
   range: AnalyticsRangeKey;
+  computedAt?: string;
   startDateKey: string;
   endDateKey: string;
   daysMonitored: number;
@@ -655,6 +656,7 @@ export interface SyncDatabaseDump {
     comparison_records: Array<Record<string, unknown>>;
     time_reconciliations: Array<Record<string, unknown>>;
     daily_reports: Array<Record<string, unknown>>;
+    review_analytics_snapshots?: Array<Record<string, unknown>>;
     patrol_runs: Array<Record<string, unknown>>;
   };
 }

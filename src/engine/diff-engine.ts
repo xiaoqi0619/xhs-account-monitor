@@ -13,6 +13,7 @@ import type {
   StoredNoteRow,
 } from '../shared/types.ts';
 import {
+  dedupeXhsImageUrls,
   estimateDeletionWindow,
   extractIpFromRenderedTimeText,
   extractXhsImageKey,
@@ -130,6 +131,12 @@ function resolveNoteVerifiedTime(
 
 const EXACT_DATETIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
+function normalizeComparableText(raw: string | null | undefined): string {
+  return String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+}
+
 function resolveNoteEditTime(
   note: NoteSnapshot,
   existing: StoredNoteRow | null,
@@ -160,11 +167,21 @@ function resolveNoteEditTime(
   const prevEditMs = existing?.lastEditedAtMs ?? null;
   const prevEditText = existing?.lastEditedTimeText ?? '';
   const prevWasExact = Boolean(prevEditMs && EXACT_DATETIME_RE.test(prevEditText));
+  const firstSeenMs =
+    existing?.firstSeenAt && Number.isFinite(Date.parse(existing.firstSeenAt))
+      ? Date.parse(existing.firstSeenAt)
+      : null;
 
   // 1. 平台底层接口明确返回了精确到秒的编辑时间戳（最准确）
   if (apiEditMs) {
+    // 若该笔记编辑发生在本系统开始监控该笔记之前，属于首次补全历史编辑时间，静默回填不误报为“刚刚改文”
+    const isHistoricalPreMonitorBackfill = Boolean(
+      existing && !prevEditMs && firstSeenMs !== null && apiEditMs < firstSeenMs - 60_000
+    );
     const hasNewPlatformEdit = Boolean(
-      existing && (!prevEditMs || apiEditMs > prevEditMs + 2_000)
+      existing &&
+        !isHistoricalPreMonitorBackfill &&
+        (!prevEditMs || apiEditMs > prevEditMs + 2_000)
     );
     const upgradedToExactClock = Boolean(
       existing && !prevWasExact && prevEditText && !hasNewPlatformEdit
@@ -187,9 +204,13 @@ function resolveNoteEditTime(
         !prevWasExact &&
         (prevEditMs === null || Math.abs(domExactEditMs - prevEditMs) <= 120 * 60_000)
     );
+    const isHistoricalPreMonitorBackfill = Boolean(
+      existing && !prevEditMs && firstSeenMs !== null && domExactEditMs < firstSeenMs - 60_000
+    );
     const hasNewPlatformEdit = Boolean(
       existing &&
         !looksLikeSameEditUpgrade &&
+        !isHistoricalPreMonitorBackfill &&
         (!prevEditMs || domExactEditMs > prevEditMs + 60_000)
     );
     return {
@@ -220,7 +241,15 @@ function resolveNoteEditTime(
       isFreshRelativeEdit && domApproxEditMs
         ? `${parsed.cleanTimeText}（推算约 ${formatDateTime(domApproxEditMs)}）`
         : parsed.cleanTimeText;
-    const hasNewPlatformEdit = Boolean(existing && !prevEditText);
+    const isHistoricalBackfill = Boolean(
+      !isFreshRelativeEdit &&
+        existing &&
+        !prevEditText &&
+        domApproxEditMs !== null &&
+        firstSeenMs !== null &&
+        domApproxEditMs < firstSeenMs - 12 * 3600_000
+    );
+    const hasNewPlatformEdit = Boolean(existing && !prevEditText && !isHistoricalBackfill);
     return {
       isEditedByPlatform: true,
       hasExactEditClock: false,
@@ -813,20 +842,27 @@ export async function processCollectResult(
       const wasDeleted = existing.status === 'DELETED';
       const mergedTitle = note.title || existing.title;
       const mergedDesc = note.detailLoaded ? note.desc : existing.desc;
+      const existingCleanImages = dedupeXhsImageUrls(existing.imageUrls);
+      const currentCleanImages = dedupeXhsImageUrls(note.imageUrls);
       const mergedImages =
-        note.detailLoaded && note.imageUrls.length > 0 ? note.imageUrls : existing.imageUrls;
+        note.detailLoaded && currentCleanImages.length > 0
+          ? currentCleanImages
+          : existingCleanImages;
 
       const titleChanged =
-        Boolean(note.title) && Boolean(existing.title) && note.title.trim() !== existing.title.trim();
+        Boolean(normalizeComparableText(note.title)) &&
+        Boolean(normalizeComparableText(existing.title)) &&
+        normalizeComparableText(note.title) !== normalizeComparableText(existing.title);
       const descChanged =
         note.detailLoaded &&
-        existing.desc !== '' &&
-        note.desc.trim() !== existing.desc.trim();
+        normalizeComparableText(existing.desc) !== '' &&
+        normalizeComparableText(note.desc) !== normalizeComparableText(existing.desc);
+      // 按小红书底层图片资源 Key 去重后再比对数量变化，彻底杜绝 CDN 动态签名 URL 变化造成的假改文误报
       const imagesCountChanged =
         note.detailLoaded &&
-        existing.imageUrls.length > 1 &&
-        note.imageUrls.length > 0 &&
-        note.imageUrls.length !== existing.imageUrls.length;
+        existingCleanImages.length > 1 &&
+        currentCleanImages.length > 0 &&
+        currentCleanImages.length !== existingCleanImages.length;
       const prevNoteIp = normalizeIpLocation(existing.ipLocation);
       const noteIpChanged = Boolean(cleanNoteIp && prevNoteIp && cleanNoteIp !== prevNoteIp);
 
@@ -906,10 +942,7 @@ export async function processCollectResult(
 
       let nextLastEditedAtMs = editResolved.lastEditedAtMs;
       let nextLastEditedTimeText = editResolved.lastEditedTimeText;
-      let nextEditCount = Math.max(
-        existing.editCount,
-        editResolved.lastEditedTimeText ? 1 : 0
-      );
+      let nextEditCount = existing.editCount;
 
       // 若次日0点捕获到「编辑于 昨天 HH:mm」将先前的相对编辑时间精确化，同步回写最新一条编辑记录
       if (
@@ -945,7 +978,7 @@ export async function processCollectResult(
           newTitle: mergedTitle,
           oldDesc: existing.desc,
           newDesc: mergedDesc,
-          oldImages: existing.imageUrls,
+          oldImages: existingCleanImages,
           newImages: mergedImages,
           editedAtMs: nextLastEditedAtMs,
           editedTimeText: nextLastEditedTimeText,

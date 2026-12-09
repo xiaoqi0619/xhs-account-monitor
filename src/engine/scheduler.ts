@@ -23,6 +23,7 @@ import {
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { appendEventLogFile } from '../storage/file-store.ts';
+import { refreshAllReviewAnalyticsSnapshots } from './analytics.ts';
 import { processCollectResult } from './diff-engine.ts';
 import {
   collectNoteIdsNeedingMidnightRefresh,
@@ -676,6 +677,9 @@ export class MonitorScheduler {
         startedAt,
       });
 
+      // 将最新一轮的本地备份与变动记录提取为复盘分析快照存入本地库
+      refreshAllReviewAnalyticsSnapshots(this.db, resolvedUid);
+
       // 分层调度：发现有效变动（或夜间主页数据变动并已升级全量检查）切入高频追踪，连续 N 轮无新动静恢复常态/夜间模式
       const burstEvents = summary.events.filter((e) => e.triggersBurst);
       const nightDataChanged =
@@ -827,7 +831,7 @@ export class MonitorScheduler {
       return {
         ok: true,
         report,
-        message: `${targetDateKey} 每日复盘已更新并存入本地库`,
+        message: `${targetDateKey} 每日汇总已更新`,
       };
     } catch (err) {
       return {

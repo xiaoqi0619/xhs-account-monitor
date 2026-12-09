@@ -36,7 +36,7 @@ export function formatDailyReviewPushPayload(
   if (!hasActivity) {
     const ipText = a.ipLocationEnd || a.ipLocationStart || '未显示';
     return {
-      title: `【每日复盘】${report.dateKey} · ${displayName}（无动静）`,
+      title: `【每日汇总】${report.dateKey} · ${displayName}（无动静）`,
       body: [
         `全天无新动态（自动检查 ${c.patrolRuns} 次）`,
         `账号快照：关注 ${a.followsEnd} / 粉丝 ${a.fansEnd} / 赞藏 ${a.interactionEnd}；IP：${ipText}`,
@@ -80,7 +80,7 @@ export function formatDailyReviewPushPayload(
   }
 
   return {
-    title: `【每日复盘】${report.dateKey} · ${displayName}（有动静）`,
+    title: `【每日汇总】${report.dateKey} · ${displayName}（有动静）`,
     body: lines.join('\n'),
   };
 }
@@ -366,19 +366,29 @@ export function runMidnightReconcileAndDailySummary(
 
   const patrolRunsCount = db.countPatrolRunsForDate(targetDateKey, userId || undefined);
   const insights: string[] = [
-    `昨日（${targetDateKey}）共完成 ${patrolRunsCount} 次自动巡检，捕获动态事件 ${totalActivityEvents} 起。`,
-    `账号净变化：关注 ${formatSignedInt(followsEnd - followsStart)}，粉丝 ${formatSignedInt(
-      fansEnd - fansStart
-    )}，获赞与收藏 ${formatSignedInt(interEnd - interStart)}；IP 属地：${
-      ipChangesTotal > 0
-        ? `发生 ${ipChangesTotal} 次变更（${ipStart || '未知'} → ${ipEnd || '未知'}）`
-        : ipEnd
-        ? `稳定保持在【${ipEnd}】`
-        : '暂未显示'
+    `当日（${targetDateKey}）共完成 ${patrolRunsCount} 次监控巡检，捕获动态 ${totalActivityEvents} 起${
+      maxHourVal > 0 ? `，活跃高峰集中在 ${peakHoursText}` : ''
     }。`,
-    `内容异动：新发笔记 ${newNotesCount} 篇、修改笔记 ${updatedNotesCount} 篇、删除笔记 ${deletedNotesCount} 篇；新增评论 ${newCommentsCount} 条、删除评论 ${deletedCommentsCount} 条。`,
-    `次日0点具体时间对照：共核验昨日笔记与评论 ${allReconciliations.length} 条，其中 ${matchedCount} 条吻合，${needsReviewCount} 条偏差较大需关注，精确时间已全部永久锁定至本地数据库。`,
+    `账号数据净变化：关注 ${formatSignedInt(followsEnd - followsStart)}（${followsStart}→${followsEnd}）、粉丝 ${formatSignedInt(
+      fansEnd - fansStart
+    )}（${fansStart}→${fansEnd}）、获赞与收藏 ${formatSignedInt(interEnd - interStart)}；IP 属地${
+      ipChangesTotal > 0
+        ? `变更 ${ipChangesTotal} 次（${ipStart || '未知'} → ${ipEnd || '未知'}）`
+        : ipEnd
+        ? `稳定在「${ipEnd}」`
+        : '暂未显示'
+    }${profileFieldChangesTotal > 0 ? `；资料/头像变动 ${profileFieldChangesTotal} 次` : ''}。`,
+    `内容与互动变动：新发笔记 ${newNotesCount} 篇、修改笔记 ${updatedNotesCount} 篇、删除笔记 ${deletedNotesCount} 篇；新增评论 ${newCommentsCount} 条、删除评论 ${deletedCommentsCount} 条${
+      likeChangeEvents > 0 ? `、赞藏异动 ${likeChangeEvents} 次` : ''
+    }。`,
   ];
+  if (allReconciliations.length > 0) {
+    insights.push(
+      `发布时间核对：共核验 ${allReconciliations.length} 条新增记录，其中 ${matchedCount} 条正常${
+        needsReviewCount > 0 ? `，${needsReviewCount} 条偏差较大待确认` : ''
+      }。`
+    );
+  }
 
   const activityTimeline: DailyActivityTimelineItem[] = dayEvents
     .filter((ev) => ev.isActivity)
