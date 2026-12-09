@@ -81,7 +81,7 @@
 
 6. **Linear 风格 Web 控制台 + 双通道消息推送 + 本地/云端双模运行**
    - **本地模式**：双击启动零配置访问 `http://localhost:3000`，支持明暗主题切换、独立实时倒计时卡片、作品详情抽屉、原图灯箱预览与快捷键（`1–5` 切换视图、`/` 搜索、`Esc` 关闭弹窗）。
-   - **云端 24 小时模式**：支持可选公网访问密码锁（`WEB_PASSWORD`）、纯 HTTP IPv4 访问兼容、**网页实时扫码登录 + 本地 Cookie 一键导出/导入同步**、以及通知直达公网链接（`PUBLIC_URL`），附带 Ubuntu 24.04 一键部署脚本与 Docker Compose 配置。
+   - **云端 24 小时模式与双向同步**：支持可选公网访问密码锁（`WEB_PASSWORD`）、纯 HTTP IPv4 访问兼容、**网页实时扫码登录 + 本地 Cookie 一键导出/导入同步**、**本地 ⇄ 云端一键无损合并同步（全表去重合并 + 缺失原图增量传输）**、以及通知直达公网链接（`PUBLIC_URL`），附带 Ubuntu 24.04 一键部署脚本与 Docker Compose 配置。
    - 支持 **Bark（iOS 推送）** 与 **QQ 邮箱（原生 SMTPS `smtp.qq.com:465`，零额外依赖）** 双通道提醒，可同时开启或单独使用，并在设置页提供一键测试按钮。
 
 ---
@@ -102,7 +102,7 @@ xhs-account-monitor/
 ├── scripts/
 │   ├── login.ts                  # 独立弹出浏览器扫码登录小红书
 │   ├── run-reconcile.ts          # 手动触发指定日期的次日 0 点核对与汇总
-│   └── self-test.ts              # 离线全链路自动化自检测试套件（8 大场景）
+│   └── self-test.ts              # 离线全链路自动化自检测试套件（9 大场景）
 ├── src/
 │   ├── main.ts                   # 服务主入口（自动加载 .env 与云端/本地模式识别）
 │   ├── collector/
@@ -120,8 +120,9 @@ xhs-account-monitor/
 │   │   ├── types.ts              # 全局 TypeScript 类型定义
 │   │   └── utils.ts              # 配置读写、环境变量加载、时间解析、图片去重与数据清洗工具
 │   ├── storage/
-│   │   ├── database.ts           # 基于 Node 24 内置 node:sqlite 的多账号隔离持久化层
-│   │   └── file-store.ts         # 本地图片归档、图文 JSON 备份、JSONL 流水与日报输出
+│   │   ├── database.ts           # 基于 Node 24 内置 node:sqlite 的多账号隔离持久化层与无损合并引擎
+│   │   ├── file-store.ts         # 本地图片归档、图文 JSON 备份、JSONL 流水与日报输出
+│   │   └── sync.ts               # 本地 ⇄ 云端增量文件与 HTTP 双向无损同步客户端
 │   └── web/
 │       ├── auth.ts               # 可选云端访问密码鉴权中间件与 Linear 风格登录页
 │       ├── server.ts             # Hono Web API、健康检查、扫码/Cookie 接口与静态图片服务
@@ -245,7 +246,7 @@ xhs-account-monitor/
 | `npm run dev` | 开发模式（监听源码变更自动重启） |
 | `npm run login` | 打开独立浏览器窗口扫码登录小红书 |
 | `npm run reconcile` | 手动触发昨天内容的「昨天 HH:mm」核对与每日汇总 |
-| `npm test` | 运行离线全链路自检测试（8 大核心场景，含云端鉴权与 Cookie 解析） |
+| `npm test` | 运行离线全链路自检测试（9 大核心场景，含云端鉴权与双向合并同步） |
 | `npm run typecheck` | 运行 TypeScript 严格类型检查 |
 
 ---

@@ -52,6 +52,10 @@ export interface AppConfig {
   port: number;
   /** 云端/公网外部访问地址（可选，如 http://服务器IP:3000 或 https://xhs.example.com，留空默认 localhost） */
   publicBaseUrl: string;
+  /** 云端数据同步目标地址（如 http://服务器IP:3000） */
+  cloudSyncUrl: string;
+  /** 云端数据同步访问密码（对应云端 WEB_PASSWORD） */
+  cloudSyncPassword: string;
   /** 本机 Chrome / Chromium 可执行文件路径 */
   chromeExecutablePath: string;
   /** 是否无头运行（建议保持 false 降低风控） */
@@ -504,4 +508,61 @@ export interface WebQrLoginState {
   qrImageDataUrl: string | null;
   nickname?: string;
   updatedAt: string;
+}
+
+export type SyncDirection = 'BOTH' | 'PUSH' | 'PULL';
+
+export interface SyncFileEntry {
+  relPath: string;
+  size: number;
+}
+
+export interface SyncDatabaseDump {
+  schemaVersion: number;
+  exportedAt: string;
+  tables: {
+    kv_meta: Array<Record<string, unknown>>;
+    profile_snapshots: Array<Record<string, unknown>>;
+    notes: Array<Record<string, unknown>>;
+    note_metric_points: Array<Record<string, unknown>>;
+    note_revisions: Array<Record<string, unknown>>;
+    comments: Array<Record<string, unknown>>;
+    user_red_id_cache: Array<Record<string, unknown>>;
+    avatar_history: Array<Record<string, unknown>>;
+    ip_history: Array<Record<string, unknown>>;
+    profile_field_history: Array<Record<string, unknown>>;
+    events: Array<Record<string, unknown>>;
+    comparison_records: Array<Record<string, unknown>>;
+    time_reconciliations: Array<Record<string, unknown>>;
+    daily_reports: Array<Record<string, unknown>>;
+    patrol_runs: Array<Record<string, unknown>>;
+  };
+}
+
+export interface SyncMergeStats {
+  notesInserted: number;
+  notesUpdated: number;
+  commentsInserted: number;
+  commentsUpdated: number;
+  recordsAdded: number;
+}
+
+export interface SyncRunResult {
+  ok: boolean;
+  direction: SyncDirection;
+  message: string;
+  pulled?: SyncMergeStats;
+  pushed?: SyncMergeStats;
+  filesDownloaded: number;
+  filesUploaded: number;
+  durationMs: number;
+  finishedAt: string;
+}
+
+export interface SyncProgressState {
+  running: boolean;
+  direction: SyncDirection | null;
+  message: string;
+  updatedAt: string;
+  lastResult: SyncRunResult | null;
 }

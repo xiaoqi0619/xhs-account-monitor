@@ -3,15 +3,23 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import type { MonitorScheduler } from '../engine/scheduler.ts';
 import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
+import type { SyncDatabaseDump, SyncDirection, SyncProgressState } from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
   getLocalDateKey,
   getWebAuthPassword,
   getYesterdayDateKey,
   isHeadlessServerEnv,
+  nowIso,
   saveConfig,
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
+import {
+  executeCloudSync,
+  listLocalSyncFiles,
+  readLocalSyncFile,
+  writeLocalSyncFile,
+} from '../storage/sync.ts';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -40,8 +48,22 @@ function getMimeType(ext: string): string {
   }
 }
 
-export function createWebApp(db: MonitorDatabase, scheduler: MonitorScheduler): Hono {
+export function createWebApp(
+  db: MonitorDatabase,
+  scheduler: MonitorScheduler,
+  options?: { storageRoot?: string }
+): Hono {
   const app = new Hono();
+  const storageRoot = options?.storageRoot || STORAGE_ROOT;
+  const photosRoot = options?.storageRoot ? path.join(options.storageRoot, 'photos') : PHOTOS_ROOT;
+
+  let syncState: SyncProgressState = {
+    running: false,
+    direction: null,
+    message: '',
+    updatedAt: nowIso(),
+    lastResult: null,
+  };
 
   // 可选公网密码鉴权中间件（未配置 WEB_PASSWORD 时零侵入自动放行）
   app.use('*', createWebAuthMiddleware(db));
@@ -100,8 +122,8 @@ export function createWebApp(db: MonitorDatabase, scheduler: MonitorScheduler): 
   // 本地已备份的图片静态访问（即使小红书原帖已删除，本地控制台依旧可查看全部高清照片与头像）
   app.get('/photos/*', (c) => {
     const reqPath = c.req.path.replace(/^\/photos\/+/, '');
-    const resolved = path.resolve(PHOTOS_ROOT, reqPath);
-    if (!resolved.startsWith(path.resolve(PHOTOS_ROOT))) {
+    const resolved = path.resolve(photosRoot, reqPath);
+    if (!resolved.startsWith(path.resolve(photosRoot))) {
       return c.text('Forbidden', 403);
     }
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
@@ -367,6 +389,147 @@ export function createWebApp(db: MonitorDatabase, scheduler: MonitorScheduler): 
   app.post('/api/actions/test-qq-mail', async (c) => {
     const res = await scheduler.sendTestQqMail();
     return c.json(res);
+  });
+
+  // 6. 本地 ⇄ 云端无损合并同步接口（数据库全表导出/合并 + 增量图片与报告文件传输）
+  app.get('/api/sync/export', (c) => {
+    return c.json({
+      ok: true,
+      dump: db.exportSyncDump(),
+      files: listLocalSyncFiles(storageRoot),
+    });
+  });
+
+  app.post('/api/sync/merge', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { dump?: SyncDatabaseDump } | null;
+    if (!body?.dump || typeof body.dump !== 'object' || !body.dump.tables) {
+      return c.json({ ok: false, error: '无效的同步数据包' }, 400);
+    }
+    const stats = db.mergeSyncDump(body.dump);
+    return c.json({
+      ok: true,
+      stats,
+      files: listLocalSyncFiles(storageRoot),
+    });
+  });
+
+  app.get('/api/sync/file', (c) => {
+    const relPath = c.req.query('path') || '';
+    const buf = readLocalSyncFile(relPath, storageRoot);
+    if (!buf) {
+      return c.text('Not Found', 404);
+    }
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  app.post('/api/sync/file', async (c) => {
+    const relPath = c.req.query('path') || '';
+    const arrayBuf = await c.req.arrayBuffer();
+    const res = writeLocalSyncFile(relPath, Buffer.from(arrayBuf), storageRoot);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error || '文件写入失败' }, 400);
+    }
+    return c.json({ ok: true, size: res.size });
+  });
+
+  app.get('/api/actions/sync/status', (c) => {
+    return c.json({ ok: true, state: syncState });
+  });
+
+  app.post('/api/actions/sync', async (c) => {
+    if (syncState.running) {
+      return c.json({ ok: false, message: '当前已有同步任务正在进行，请稍候', state: syncState });
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      direction?: string;
+      cloudSyncUrl?: string;
+      cloudSyncPassword?: string;
+    };
+    const rawDir = String(body.direction || 'BOTH').toUpperCase();
+    const direction: SyncDirection =
+      rawDir === 'PUSH' || rawDir === 'PULL' ? rawDir : 'BOTH';
+
+    const curCfg = scheduler.getConfig();
+    const targetUrl = String(body.cloudSyncUrl ?? curCfg.cloudSyncUrl ?? '').trim();
+    const targetPwd = String(body.cloudSyncPassword ?? curCfg.cloudSyncPassword ?? '').trim();
+
+    if (!targetUrl) {
+      return c.json({
+        ok: false,
+        message: '请先填写云端地址（例如 http://服务器IP:3000）',
+      });
+    }
+
+    try {
+      const parsedTarget = new URL(targetUrl);
+      const targetPort = parsedTarget.port || (parsedTarget.protocol === 'https:' ? '443' : '80');
+      if (
+        (parsedTarget.hostname === 'localhost' || parsedTarget.hostname === '127.0.0.1') &&
+        targetPort === String(curCfg.port || 3000)
+      ) {
+        return c.json({
+          ok: false,
+          message: '云端地址不能填写当前本机地址，请填写远程云服务器的公网地址',
+        });
+      }
+    } catch {
+      return c.json({
+        ok: false,
+        message: '云端地址格式不正确，请以 http:// 或 https:// 开头',
+      });
+    }
+
+    // 自动保存用户新填入的云端地址与密码（测试模式下跳过写 config.local.json）
+    if (
+      !options?.storageRoot &&
+      (targetUrl !== curCfg.cloudSyncUrl || targetPwd !== curCfg.cloudSyncPassword)
+    ) {
+      const updated = saveConfig({
+        cloudSyncUrl: targetUrl,
+        cloudSyncPassword: targetPwd,
+      });
+      scheduler.reloadConfig(updated);
+    }
+
+    syncState = {
+      running: true,
+      direction,
+      message: '正在准备合并同步...',
+      updatedAt: nowIso(),
+      lastResult: syncState.lastResult,
+    };
+
+    void (async () => {
+      const result = await executeCloudSync(db, {
+        remoteUrl: targetUrl,
+        remotePassword: targetPwd,
+        direction,
+        localStorageRoot: storageRoot,
+        onProgress: (msg) => {
+          syncState = {
+            ...syncState,
+            running: true,
+            message: msg,
+            updatedAt: nowIso(),
+          };
+        },
+      });
+      syncState = {
+        running: false,
+        direction,
+        message: result.message,
+        updatedAt: nowIso(),
+        lastResult: result,
+      };
+    })();
+
+    return c.json({ ok: true, started: true, state: syncState });
   });
 
   app.post('/api/config', async (c) => {

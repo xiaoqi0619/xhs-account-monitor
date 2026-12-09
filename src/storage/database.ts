@@ -17,6 +17,8 @@ import type {
   ReconciliationStatus,
   StoredCommentRow,
   StoredNoteRow,
+  SyncDatabaseDump,
+  SyncMergeStats,
   TimeReconciliationItem,
 } from '../shared/types.ts';
 import {
@@ -2241,5 +2243,951 @@ export class MonitorDatabase {
       profileFieldHistoryCount: Number(pfRow?.total || 0),
       profileFieldChangeCount: Number(pfRow?.changes || 0),
     };
+  }
+
+  // ==================== 本地 ⇄ 云端无损合并同步 ====================
+
+  exportSyncDump(): SyncDatabaseDump {
+    const pickAll = (sql: string): Array<Record<string, unknown>> =>
+      (this.db.prepare(sql).all() as Array<Record<string, unknown>>).map((row) => ({ ...row }));
+
+    return {
+      schemaVersion: 1,
+      exportedAt: nowIso(),
+      tables: {
+        kv_meta: pickAll(
+          "SELECT key, value, updated_at FROM kv_meta WHERE key NOT LIKE 'web_auth_%'"
+        ),
+        profile_snapshots: pickAll(
+          `SELECT user_id, red_id, nickname, gender, avatar, local_avatar_path, desc, ip_location,
+                  follows_raw, follows_num, fans_raw, fans_num, interaction_raw, interaction_num,
+                  date_key, captured_at
+           FROM profile_snapshots ORDER BY id ASC`
+        ),
+        notes: pickAll('SELECT * FROM notes'),
+        note_metric_points: pickAll(
+          `SELECT note_id, date_key, liked_num, collected_num, comment_num, captured_at
+           FROM note_metric_points ORDER BY id ASC`
+        ),
+        note_revisions: pickAll(
+          `SELECT note_id, old_title, new_title, old_desc, new_desc, old_images_json, new_images_json,
+                  edited_at_ms, edited_time_text, rendered_time_text, estimated_edit_window, changed_at
+           FROM note_revisions ORDER BY id ASC`
+        ),
+        comments: pickAll('SELECT * FROM comments'),
+        user_red_id_cache: pickAll('SELECT * FROM user_red_id_cache'),
+        avatar_history: pickAll(
+          `SELECT user_id, avatar_key, sha256, remote_url, local_path, captured_at
+           FROM avatar_history ORDER BY id ASC`
+        ),
+        ip_history: pickAll(
+          `SELECT user_id, ip_location, previous_ip, source, note_id, estimated_change_window, date_key, captured_at
+           FROM ip_history ORDER BY id ASC`
+        ),
+        profile_field_history: pickAll(
+          `SELECT user_id, field, old_value, new_value, estimated_change_window, date_key, captured_at
+           FROM profile_field_history ORDER BY id ASC`
+        ),
+        events: pickAll(
+          `SELECT user_id, event_type, title, body, note_id, comment_id, level, should_push,
+                  triggers_burst, is_activity, before_json, after_json, pushed, push_error, date_key, created_at
+           FROM events ORDER BY id ASC`
+        ),
+        comparison_records: pickAll(
+          `SELECT user_id, date_key, compare_type, note_id, comment_id, note_title, author_nickname,
+                  local_saved_content, new_content_if_edited, local_photo_paths_json, note_publish_time,
+                  comment_publish_time, first_captured_time, last_seen_alive_time, detected_change_time,
+                  estimated_action_time_text, survival_minutes, summary_text, created_at
+           FROM comparison_records ORDER BY id ASC`
+        ),
+        time_reconciliations: pickAll(
+          `SELECT user_id, target_date_key, item_type, target_id, note_id, title_or_excerpt,
+                  author_nickname, local_recorded_at, same_day_platform_time_text, same_day_estimated_ms,
+                  next_day_verified_time_text, verified_platform_ms, capture_delay_minutes,
+                  estimate_error_minutes, diff_minutes, status, anomaly_reason, review_note,
+                  checked_at, reviewed_at
+           FROM time_reconciliations ORDER BY id ASC`
+        ),
+        daily_reports: pickAll('SELECT * FROM daily_reports'),
+        patrol_runs: pickAll(
+          `SELECT user_id, run_type, status, notes_scanned, comments_scanned, events_count,
+                  error_msg, date_key, started_at, finished_at
+           FROM patrol_runs ORDER BY id ASC`
+        ),
+      },
+    };
+  }
+
+  mergeSyncDump(dump: SyncDatabaseDump): SyncMergeStats {
+    const stats: SyncMergeStats = {
+      notesInserted: 0,
+      notesUpdated: 0,
+      commentsInserted: 0,
+      commentsUpdated: 0,
+      recordsAdded: 0,
+    };
+    const tables = dump?.tables;
+    if (!tables || typeof tables !== 'object') return stats;
+
+    const asStr = (v: unknown, fallback = ''): string =>
+      v === null || v === undefined ? fallback : String(v);
+    const asNullStr = (v: unknown): string | null =>
+      v === null || v === undefined ? null : String(v);
+    const asInt = (v: unknown, fallback = 0): number => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.trunc(n) : fallback;
+    };
+    const asNullInt = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.trunc(n) : null;
+    };
+    const mergeStringArrayJson = (aJson: string, bJson: string): string => {
+      const parse = (s: string): string[] => {
+        try {
+          const arr = JSON.parse(s);
+          return Array.isArray(arr) ? arr.map((x) => String(x || '')).filter(Boolean) : [];
+        } catch {
+          return [];
+        }
+      };
+      const merged = Array.from(new Set([...parse(aJson), ...parse(bJson)]));
+      return JSON.stringify(merged);
+    };
+    const pickEarlierIso = (a: string, b: string): string => {
+      if (!a) return b;
+      if (!b) return a;
+      return a <= b ? a : b;
+    };
+    const pickLaterIso = (a: string, b: string): string => {
+      if (!a) return b;
+      if (!b) return a;
+      return a >= b ? a : b;
+    };
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // 1. kv_meta（跳过安全私钥 web_auth_session_salt）
+      if (Array.isArray(tables.kv_meta)) {
+        const getMetaStmt = this.db.prepare('SELECT value, updated_at FROM kv_meta WHERE key = ?');
+        const upsertMetaStmt = this.db.prepare(
+          `INSERT INTO kv_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+        );
+        for (const r of tables.kv_meta) {
+          const key = asStr(r.key);
+          if (!key || key.startsWith('web_auth_')) continue;
+          const incVal = asStr(r.value);
+          const incAt = asStr(r.updated_at, nowIso());
+          const existing = getMetaStmt.get(key) as { value: string; updated_at: string } | undefined;
+          if (!existing) {
+            upsertMetaStmt.run(key, incVal, incAt);
+            stats.recordsAdded++;
+          } else if (key.startsWith('baseline_completed:')) {
+            if (existing.value !== '1' && incVal === '1') {
+              upsertMetaStmt.run(key, '1', pickLaterIso(existing.updated_at, incAt));
+            }
+          } else if (incAt > existing.updated_at && incVal !== existing.value) {
+            upsertMetaStmt.run(key, incVal, incAt);
+          }
+        }
+      }
+
+      // 2. notes（按 note_id 智能无损合并）
+      if (Array.isArray(tables.notes)) {
+        const getNoteStmt = this.db.prepare('SELECT * FROM notes WHERE note_id = ?');
+        const insertNoteStmt = this.db.prepare(`
+          INSERT INTO notes (
+            note_id, user_id, xsec_token, title, desc, note_type,
+            published_at, updated_at, last_edited_at_ms, last_edited_time_text, edit_count,
+            first_rendered_time_text, latest_rendered_time_text,
+            verified_publish_ms, verified_time_text, ip_location,
+            liked_raw, liked_num, collected_raw, collected_num, comment_raw, comment_num,
+            cover_url, image_urls_json, local_photo_paths_json,
+            status, missing_streak, is_baseline,
+            first_seen_at, first_seen_date_key, last_seen_at,
+            deleted_detected_at, estimated_deleted_at, estimated_delete_window
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        const updateNoteStmt = this.db.prepare(`
+          UPDATE notes SET
+            user_id = ?, xsec_token = ?, title = ?, desc = ?, note_type = ?,
+            published_at = ?, updated_at = ?, last_edited_at_ms = ?, last_edited_time_text = ?, edit_count = ?,
+            first_rendered_time_text = ?, latest_rendered_time_text = ?,
+            verified_publish_ms = ?, verified_time_text = ?, ip_location = ?,
+            liked_raw = ?, liked_num = ?, collected_raw = ?, collected_num = ?, comment_raw = ?, comment_num = ?,
+            cover_url = ?, image_urls_json = ?, local_photo_paths_json = ?,
+            status = ?, missing_streak = ?, is_baseline = ?,
+            first_seen_at = ?, first_seen_date_key = ?, last_seen_at = ?,
+            deleted_detected_at = ?, estimated_deleted_at = ?, estimated_delete_window = ?
+          WHERE note_id = ?
+        `);
+
+        for (const r of tables.notes) {
+          const noteId = asStr(r.note_id);
+          if (!noteId) continue;
+          const ex = getNoteStmt.get(noteId) as Record<string, unknown> | undefined;
+          if (!ex) {
+            insertNoteStmt.run(
+              noteId,
+              asStr(r.user_id),
+              asStr(r.xsec_token),
+              asStr(r.title),
+              asStr(r.desc),
+              asStr(r.note_type, 'normal'),
+              asNullInt(r.published_at),
+              asNullInt(r.updated_at),
+              asNullInt(r.last_edited_at_ms),
+              asStr(r.last_edited_time_text),
+              asInt(r.edit_count),
+              asStr(r.first_rendered_time_text),
+              asStr(r.latest_rendered_time_text),
+              asNullInt(r.verified_publish_ms),
+              asStr(r.verified_time_text),
+              asStr(r.ip_location),
+              asStr(r.liked_raw, '0'),
+              asInt(r.liked_num),
+              asStr(r.collected_raw, '0'),
+              asInt(r.collected_num),
+              asStr(r.comment_raw, '0'),
+              asInt(r.comment_num),
+              asStr(r.cover_url),
+              asStr(r.image_urls_json, '[]'),
+              asStr(r.local_photo_paths_json, '[]'),
+              asStr(r.status, 'ACTIVE'),
+              asInt(r.missing_streak),
+              asInt(r.is_baseline),
+              asStr(r.first_seen_at, nowIso()),
+              asStr(r.first_seen_date_key, getLocalDateKey()),
+              asStr(r.last_seen_at, nowIso()),
+              asNullStr(r.deleted_detected_at),
+              asNullStr(r.estimated_deleted_at),
+              asNullStr(r.estimated_delete_window)
+            );
+            stats.notesInserted++;
+            continue;
+          }
+
+          const exLastSeen = asStr(ex.last_seen_at);
+          const incLastSeen = asStr(r.last_seen_at);
+          const incIsNewer = incLastSeen > exLastSeen;
+          const exFirstSeen = asStr(ex.first_seen_at);
+          const incFirstSeen = asStr(r.first_seen_at);
+          const incIsEarlier = Boolean(incFirstSeen) && (!exFirstSeen || incFirstSeen < exFirstSeen);
+
+          const exStatus = asStr(ex.status, 'ACTIVE');
+          const incStatus = asStr(r.status, 'ACTIVE');
+          const exDelAt = asNullStr(ex.deleted_detected_at);
+          const incDelAt = asNullStr(r.deleted_detected_at);
+
+          let mergedStatus = incIsNewer ? incStatus : exStatus;
+          let mergedDelAt = exDelAt;
+          let mergedEstDelAt = asNullStr(ex.estimated_deleted_at);
+          let mergedDelWin = asNullStr(ex.estimated_delete_window);
+
+          if (incStatus === 'DELETED' && exStatus !== 'DELETED') {
+            if (!exLastSeen || (incDelAt && incDelAt >= exLastSeen)) {
+              mergedStatus = 'DELETED';
+              mergedDelAt = incDelAt;
+              mergedEstDelAt = asNullStr(r.estimated_deleted_at);
+              mergedDelWin = asNullStr(r.estimated_delete_window);
+            }
+          } else if (exStatus === 'DELETED' && incStatus !== 'DELETED') {
+            if (incLastSeen && exDelAt && incLastSeen > exDelAt) {
+              mergedStatus = incStatus;
+              mergedDelAt = null;
+              mergedEstDelAt = null;
+              mergedDelWin = null;
+            } else {
+              mergedStatus = 'DELETED';
+            }
+          } else if (exStatus === 'DELETED' && incStatus === 'DELETED') {
+            mergedStatus = 'DELETED';
+            if (incDelAt && (!exDelAt || incDelAt < exDelAt)) {
+              mergedDelAt = incDelAt;
+              mergedEstDelAt = asNullStr(r.estimated_deleted_at) || mergedEstDelAt;
+              mergedDelWin = asNullStr(r.estimated_delete_window) || mergedDelWin;
+            } else {
+              mergedDelWin = mergedDelWin || asNullStr(r.estimated_delete_window);
+              mergedEstDelAt = mergedEstDelAt || asNullStr(r.estimated_deleted_at);
+            }
+          }
+
+          const exEditMs = asNullInt(ex.last_edited_at_ms);
+          const incEditMs = asNullInt(r.last_edited_at_ms);
+          const useIncEdit =
+            (incEditMs !== null && (exEditMs === null || incEditMs > exEditMs)) ||
+            (!asStr(ex.last_edited_time_text) && Boolean(asStr(r.last_edited_time_text)));
+
+          const merged = {
+            user_id: asStr(ex.user_id) || asStr(r.user_id),
+            xsec_token: incIsNewer ? asStr(r.xsec_token) || asStr(ex.xsec_token) : asStr(ex.xsec_token) || asStr(r.xsec_token),
+            title: incIsNewer ? asStr(r.title) || asStr(ex.title) : asStr(ex.title) || asStr(r.title),
+            desc: incIsNewer ? (asStr(r.desc) || asStr(ex.desc)) : (asStr(ex.desc) || asStr(r.desc)),
+            note_type: asStr(ex.note_type) || asStr(r.note_type, 'normal'),
+            published_at: asNullInt(ex.published_at) ?? asNullInt(r.published_at),
+            updated_at:
+              asNullInt(r.updated_at) !== null &&
+              (asNullInt(ex.updated_at) === null || (asNullInt(r.updated_at) as number) > (asNullInt(ex.updated_at) as number))
+                ? asNullInt(r.updated_at)
+                : asNullInt(ex.updated_at),
+            last_edited_at_ms: useIncEdit ? incEditMs : exEditMs,
+            last_edited_time_text: useIncEdit
+              ? asStr(r.last_edited_time_text) || asStr(ex.last_edited_time_text)
+              : asStr(ex.last_edited_time_text) || asStr(r.last_edited_time_text),
+            edit_count: Math.max(asInt(ex.edit_count), asInt(r.edit_count)),
+            first_rendered_time_text: incIsEarlier
+              ? asStr(r.first_rendered_time_text) || asStr(ex.first_rendered_time_text)
+              : asStr(ex.first_rendered_time_text) || asStr(r.first_rendered_time_text),
+            latest_rendered_time_text: incIsNewer
+              ? asStr(r.latest_rendered_time_text) || asStr(ex.latest_rendered_time_text)
+              : asStr(ex.latest_rendered_time_text) || asStr(r.latest_rendered_time_text),
+            verified_publish_ms: asNullInt(ex.verified_publish_ms) ?? asNullInt(r.verified_publish_ms),
+            verified_time_text: asStr(ex.verified_time_text) || asStr(r.verified_time_text),
+            ip_location: incIsNewer ? asStr(r.ip_location) || asStr(ex.ip_location) : asStr(ex.ip_location) || asStr(r.ip_location),
+            liked_raw: incIsNewer ? asStr(r.liked_raw, '0') : asStr(ex.liked_raw, '0'),
+            liked_num: incIsNewer ? asInt(r.liked_num) : asInt(ex.liked_num),
+            collected_raw: incIsNewer ? asStr(r.collected_raw, '0') : asStr(ex.collected_raw, '0'),
+            collected_num: incIsNewer ? asInt(r.collected_num) : asInt(ex.collected_num),
+            comment_raw: incIsNewer ? asStr(r.comment_raw, '0') : asStr(ex.comment_raw, '0'),
+            comment_num: incIsNewer ? asInt(r.comment_num) : asInt(ex.comment_num),
+            cover_url: incIsNewer ? asStr(r.cover_url) || asStr(ex.cover_url) : asStr(ex.cover_url) || asStr(r.cover_url),
+            image_urls_json: mergeStringArrayJson(asStr(ex.image_urls_json, '[]'), asStr(r.image_urls_json, '[]')),
+            local_photo_paths_json: mergeStringArrayJson(
+              asStr(ex.local_photo_paths_json, '[]'),
+              asStr(r.local_photo_paths_json, '[]')
+            ),
+            status: mergedStatus,
+            missing_streak: mergedStatus === 'ACTIVE' ? 0 : Math.max(asInt(ex.missing_streak), asInt(r.missing_streak)),
+            is_baseline: Math.min(asInt(ex.is_baseline), asInt(r.is_baseline)),
+            first_seen_at: pickEarlierIso(exFirstSeen, incFirstSeen),
+            first_seen_date_key: incIsEarlier
+              ? asStr(r.first_seen_date_key) || asStr(ex.first_seen_date_key)
+              : asStr(ex.first_seen_date_key) || asStr(r.first_seen_date_key),
+            last_seen_at: pickLaterIso(exLastSeen, incLastSeen),
+            deleted_detected_at: mergedDelAt,
+            estimated_deleted_at: mergedEstDelAt,
+            estimated_delete_window: mergedDelWin,
+          };
+
+          const changed =
+            merged.title !== asStr(ex.title) ||
+            merged.desc !== asStr(ex.desc) ||
+            merged.verified_time_text !== asStr(ex.verified_time_text) ||
+            merged.last_edited_time_text !== asStr(ex.last_edited_time_text) ||
+            merged.edit_count !== asInt(ex.edit_count) ||
+            merged.liked_num !== asInt(ex.liked_num) ||
+            merged.collected_num !== asInt(ex.collected_num) ||
+            merged.comment_num !== asInt(ex.comment_num) ||
+            merged.local_photo_paths_json !== asStr(ex.local_photo_paths_json, '[]') ||
+            merged.image_urls_json !== asStr(ex.image_urls_json, '[]') ||
+            merged.status !== asStr(ex.status, 'ACTIVE') ||
+            merged.first_seen_at !== exFirstSeen ||
+            merged.last_seen_at !== exLastSeen ||
+            merged.deleted_detected_at !== exDelAt ||
+            merged.ip_location !== asStr(ex.ip_location) ||
+            merged.is_baseline !== asInt(ex.is_baseline);
+
+          if (changed) {
+            updateNoteStmt.run(
+              merged.user_id,
+              merged.xsec_token,
+              merged.title,
+              merged.desc,
+              merged.note_type,
+              merged.published_at,
+              merged.updated_at,
+              merged.last_edited_at_ms,
+              merged.last_edited_time_text,
+              merged.edit_count,
+              merged.first_rendered_time_text,
+              merged.latest_rendered_time_text,
+              merged.verified_publish_ms,
+              merged.verified_time_text,
+              merged.ip_location,
+              merged.liked_raw,
+              merged.liked_num,
+              merged.collected_raw,
+              merged.collected_num,
+              merged.comment_raw,
+              merged.comment_num,
+              merged.cover_url,
+              merged.image_urls_json,
+              merged.local_photo_paths_json,
+              merged.status,
+              merged.missing_streak,
+              merged.is_baseline,
+              merged.first_seen_at,
+              merged.first_seen_date_key,
+              merged.last_seen_at,
+              merged.deleted_detected_at,
+              merged.estimated_deleted_at,
+              merged.estimated_delete_window,
+              noteId
+            );
+            stats.notesUpdated++;
+          }
+        }
+      }
+
+      // 3. comments（按 comment_id 智能无损合并）
+      if (Array.isArray(tables.comments)) {
+        const getCommStmt = this.db.prepare('SELECT * FROM comments WHERE comment_id = ?');
+        const insertCommStmt = this.db.prepare(`
+          INSERT INTO comments (
+            comment_id, note_id, parent_id, user_id, user_red_id, user_xsec_token,
+            nickname, user_avatar, target_user_id, target_red_id, target_nickname,
+            content, picture_urls_json, local_photo_paths_json, created_at,
+            first_rendered_time_text, latest_rendered_time_text,
+            verified_created_ms, verified_time_text, ip_location, like_count_raw,
+            status, is_baseline, first_seen_at, first_seen_date_key, last_seen_at,
+            deleted_detected_at, estimated_delete_window
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        const updateCommStmt = this.db.prepare(`
+          UPDATE comments SET
+            user_red_id = ?, user_xsec_token = ?, nickname = ?, user_avatar = ?,
+            target_red_id = ?, target_nickname = ?, content = ?,
+            picture_urls_json = ?, local_photo_paths_json = ?, created_at = ?,
+            first_rendered_time_text = ?, latest_rendered_time_text = ?,
+            verified_created_ms = ?, verified_time_text = ?, ip_location = ?, like_count_raw = ?,
+            status = ?, is_baseline = ?, first_seen_at = ?, first_seen_date_key = ?, last_seen_at = ?,
+            deleted_detected_at = ?, estimated_delete_window = ?
+          WHERE comment_id = ?
+        `);
+
+        for (const r of tables.comments) {
+          const commentId = asStr(r.comment_id);
+          if (!commentId) continue;
+          const ex = getCommStmt.get(commentId) as Record<string, unknown> | undefined;
+          if (!ex) {
+            insertCommStmt.run(
+              commentId,
+              asStr(r.note_id),
+              asNullStr(r.parent_id),
+              asStr(r.user_id),
+              asStr(r.user_red_id),
+              asStr(r.user_xsec_token),
+              asStr(r.nickname),
+              asStr(r.user_avatar),
+              asStr(r.target_user_id),
+              asStr(r.target_red_id),
+              asStr(r.target_nickname),
+              asStr(r.content),
+              asStr(r.picture_urls_json, '[]'),
+              asStr(r.local_photo_paths_json, '[]'),
+              asNullInt(r.created_at),
+              asStr(r.first_rendered_time_text),
+              asStr(r.latest_rendered_time_text),
+              asNullInt(r.verified_created_ms),
+              asStr(r.verified_time_text),
+              asStr(r.ip_location),
+              asStr(r.like_count_raw, '0'),
+              asStr(r.status, 'ACTIVE'),
+              asInt(r.is_baseline),
+              asStr(r.first_seen_at, nowIso()),
+              asStr(r.first_seen_date_key, getLocalDateKey()),
+              asStr(r.last_seen_at, nowIso()),
+              asNullStr(r.deleted_detected_at),
+              asNullStr(r.estimated_delete_window)
+            );
+            stats.commentsInserted++;
+            continue;
+          }
+
+          const exLastSeen = asStr(ex.last_seen_at);
+          const incLastSeen = asStr(r.last_seen_at);
+          const incIsNewer = incLastSeen > exLastSeen;
+          const exFirstSeen = asStr(ex.first_seen_at);
+          const incFirstSeen = asStr(r.first_seen_at);
+          const incIsEarlier = Boolean(incFirstSeen) && (!exFirstSeen || incFirstSeen < exFirstSeen);
+          const exStatus = asStr(ex.status, 'ACTIVE');
+          const incStatus = asStr(r.status, 'ACTIVE');
+          const exDelAt = asNullStr(ex.deleted_detected_at);
+          const incDelAt = asNullStr(r.deleted_detected_at);
+
+          let mergedStatus = incIsNewer ? incStatus : exStatus;
+          let mergedDelAt = exDelAt;
+          let mergedDelWin = asNullStr(ex.estimated_delete_window);
+
+          if (incStatus === 'DELETED' && exStatus !== 'DELETED') {
+            if (!exLastSeen || (incDelAt && incDelAt >= exLastSeen)) {
+              mergedStatus = 'DELETED';
+              mergedDelAt = incDelAt;
+              mergedDelWin = asNullStr(r.estimated_delete_window);
+            }
+          } else if (exStatus === 'DELETED' && incStatus !== 'DELETED') {
+            if (incLastSeen && exDelAt && incLastSeen > exDelAt) {
+              mergedStatus = incStatus;
+              mergedDelAt = null;
+              mergedDelWin = null;
+            } else {
+              mergedStatus = 'DELETED';
+            }
+          } else if (exStatus === 'DELETED' && incStatus === 'DELETED') {
+            mergedStatus = 'DELETED';
+            if (incDelAt && (!exDelAt || incDelAt < exDelAt)) {
+              mergedDelAt = incDelAt;
+              mergedDelWin = asNullStr(r.estimated_delete_window) || mergedDelWin;
+            } else {
+              mergedDelWin = mergedDelWin || asNullStr(r.estimated_delete_window);
+            }
+          }
+
+          const merged = {
+            user_red_id: asStr(ex.user_red_id) || asStr(r.user_red_id),
+            user_xsec_token: asStr(ex.user_xsec_token) || asStr(r.user_xsec_token),
+            nickname: incIsNewer ? asStr(r.nickname) || asStr(ex.nickname) : asStr(ex.nickname) || asStr(r.nickname),
+            user_avatar: incIsNewer ? asStr(r.user_avatar) || asStr(ex.user_avatar) : asStr(ex.user_avatar) || asStr(r.user_avatar),
+            target_red_id: asStr(ex.target_red_id) || asStr(r.target_red_id),
+            target_nickname: asStr(ex.target_nickname) || asStr(r.target_nickname),
+            content: asStr(ex.content) || asStr(r.content),
+            picture_urls_json: mergeStringArrayJson(asStr(ex.picture_urls_json, '[]'), asStr(r.picture_urls_json, '[]')),
+            local_photo_paths_json: mergeStringArrayJson(
+              asStr(ex.local_photo_paths_json, '[]'),
+              asStr(r.local_photo_paths_json, '[]')
+            ),
+            created_at: asNullInt(ex.created_at) ?? asNullInt(r.created_at),
+            first_rendered_time_text: incIsEarlier
+              ? asStr(r.first_rendered_time_text) || asStr(ex.first_rendered_time_text)
+              : asStr(ex.first_rendered_time_text) || asStr(r.first_rendered_time_text),
+            latest_rendered_time_text: incIsNewer
+              ? asStr(r.latest_rendered_time_text) || asStr(ex.latest_rendered_time_text)
+              : asStr(ex.latest_rendered_time_text) || asStr(r.latest_rendered_time_text),
+            verified_created_ms: asNullInt(ex.verified_created_ms) ?? asNullInt(r.verified_created_ms),
+            verified_time_text: asStr(ex.verified_time_text) || asStr(r.verified_time_text),
+            ip_location: asStr(ex.ip_location) || asStr(r.ip_location),
+            like_count_raw: incIsNewer ? asStr(r.like_count_raw, '0') : asStr(ex.like_count_raw, '0'),
+            status: mergedStatus,
+            is_baseline: Math.min(asInt(ex.is_baseline), asInt(r.is_baseline)),
+            first_seen_at: pickEarlierIso(exFirstSeen, incFirstSeen),
+            first_seen_date_key: incIsEarlier
+              ? asStr(r.first_seen_date_key) || asStr(ex.first_seen_date_key)
+              : asStr(ex.first_seen_date_key) || asStr(r.first_seen_date_key),
+            last_seen_at: pickLaterIso(exLastSeen, incLastSeen),
+            deleted_detected_at: mergedDelAt,
+            estimated_delete_window: mergedDelWin,
+          };
+
+          const changed =
+            merged.user_red_id !== asStr(ex.user_red_id) ||
+            merged.verified_time_text !== asStr(ex.verified_time_text) ||
+            merged.local_photo_paths_json !== asStr(ex.local_photo_paths_json, '[]') ||
+            merged.picture_urls_json !== asStr(ex.picture_urls_json, '[]') ||
+            merged.status !== exStatus ||
+            merged.first_seen_at !== exFirstSeen ||
+            merged.last_seen_at !== exLastSeen ||
+            merged.deleted_detected_at !== exDelAt ||
+            merged.like_count_raw !== asStr(ex.like_count_raw, '0') ||
+            merged.is_baseline !== asInt(ex.is_baseline);
+
+          if (changed) {
+            updateCommStmt.run(
+              merged.user_red_id,
+              merged.user_xsec_token,
+              merged.nickname,
+              merged.user_avatar,
+              merged.target_red_id,
+              merged.target_nickname,
+              merged.content,
+              merged.picture_urls_json,
+              merged.local_photo_paths_json,
+              merged.created_at,
+              merged.first_rendered_time_text,
+              merged.latest_rendered_time_text,
+              merged.verified_created_ms,
+              merged.verified_time_text,
+              merged.ip_location,
+              merged.like_count_raw,
+              merged.status,
+              merged.is_baseline,
+              merged.first_seen_at,
+              merged.first_seen_date_key,
+              merged.last_seen_at,
+              merged.deleted_detected_at,
+              merged.estimated_delete_window,
+              commentId
+            );
+            stats.commentsUpdated++;
+          }
+        }
+      }
+
+      // 4. user_red_id_cache
+      if (Array.isArray(tables.user_red_id_cache)) {
+        const getStmt = this.db.prepare(
+          'SELECT red_id, updated_at FROM user_red_id_cache WHERE user_id = ?'
+        );
+        const upsertStmt = this.db.prepare(`
+          INSERT INTO user_red_id_cache (user_id, red_id, nickname, xsec_token, updated_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET
+            red_id = excluded.red_id,
+            nickname = excluded.nickname,
+            xsec_token = excluded.xsec_token,
+            updated_at = excluded.updated_at
+        `);
+        for (const r of tables.user_red_id_cache) {
+          const uid = asStr(r.user_id);
+          const redId = asStr(r.red_id);
+          if (!uid || !redId) continue;
+          const ex = getStmt.get(uid) as { red_id: string; updated_at: string } | undefined;
+          const incAt = asStr(r.updated_at, nowIso());
+          if (!ex) {
+            upsertStmt.run(uid, redId, asStr(r.nickname), asStr(r.xsec_token), incAt);
+            stats.recordsAdded++;
+          } else {
+            const exReal = Boolean(ex.red_id && ex.red_id !== 'UNKNOWN');
+            const incReal = Boolean(redId && redId !== 'UNKNOWN');
+            if ((!exReal && incReal) || (exReal === incReal && incAt > ex.updated_at && redId !== ex.red_id)) {
+              upsertStmt.run(uid, redId, asStr(r.nickname), asStr(r.xsec_token), incAt);
+            }
+          }
+        }
+      }
+
+      // 5. daily_reports
+      if (Array.isArray(tables.daily_reports)) {
+        const getStmt = this.db.prepare(
+          'SELECT generated_at, is_next_day_verified FROM daily_reports WHERE user_id = ? AND date_key = ?'
+        );
+        const upsertStmt = this.db.prepare(`
+          INSERT INTO daily_reports (user_id, date_key, generated_at, is_next_day_verified, markdown_path, report_json)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, date_key) DO UPDATE SET
+            generated_at = excluded.generated_at,
+            is_next_day_verified = excluded.is_next_day_verified,
+            markdown_path = excluded.markdown_path,
+            report_json = excluded.report_json
+        `);
+        for (const r of tables.daily_reports) {
+          const uid = asStr(r.user_id);
+          const dk = asStr(r.date_key);
+          if (!dk) continue;
+          const ex = getStmt.get(uid, dk) as
+            | { generated_at: string; is_next_day_verified: number }
+            | undefined;
+          const incAt = asStr(r.generated_at, nowIso());
+          const incVer = asInt(r.is_next_day_verified);
+          if (!ex) {
+            upsertStmt.run(uid, dk, incAt, incVer, asStr(r.markdown_path), asStr(r.report_json, '{}'));
+            stats.recordsAdded++;
+          } else if (
+            (incVer > ex.is_next_day_verified) ||
+            (incVer === ex.is_next_day_verified && incAt > ex.generated_at)
+          ) {
+            upsertStmt.run(uid, dk, incAt, incVer, asStr(r.markdown_path), asStr(r.report_json, '{}'));
+          }
+        }
+      }
+
+      // 6. time_reconciliations
+      if (Array.isArray(tables.time_reconciliations)) {
+        const getStmt = this.db.prepare(
+          'SELECT checked_at, reviewed_at FROM time_reconciliations WHERE target_date_key = ? AND item_type = ? AND target_id = ?'
+        );
+        const upsertStmt = this.db.prepare(`
+          INSERT INTO time_reconciliations (
+            user_id, target_date_key, item_type, target_id, note_id, title_or_excerpt,
+            author_nickname, local_recorded_at, same_day_platform_time_text, same_day_estimated_ms,
+            next_day_verified_time_text, verified_platform_ms, capture_delay_minutes,
+            estimate_error_minutes, diff_minutes, status, anomaly_reason, review_note,
+            checked_at, reviewed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(target_date_key, item_type, target_id) DO UPDATE SET
+            user_id = excluded.user_id,
+            next_day_verified_time_text = excluded.next_day_verified_time_text,
+            verified_platform_ms = excluded.verified_platform_ms,
+            capture_delay_minutes = excluded.capture_delay_minutes,
+            estimate_error_minutes = excluded.estimate_error_minutes,
+            diff_minutes = excluded.diff_minutes,
+            status = excluded.status,
+            anomaly_reason = excluded.anomaly_reason,
+            review_note = excluded.review_note,
+            checked_at = excluded.checked_at,
+            reviewed_at = excluded.reviewed_at
+        `);
+        for (const r of tables.time_reconciliations) {
+          const dk = asStr(r.target_date_key);
+          const it = asStr(r.item_type);
+          const tid = asStr(r.target_id);
+          if (!dk || !it || !tid) continue;
+          const ex = getStmt.get(dk, it, tid) as
+            | { checked_at: string; reviewed_at: string | null }
+            | undefined;
+          const incChecked = asStr(r.checked_at, nowIso());
+          const incReviewed = asNullStr(r.reviewed_at);
+          if (
+            !ex ||
+            (!ex.reviewed_at && Boolean(incReviewed)) ||
+            (Boolean(ex.reviewed_at) === Boolean(incReviewed) && incChecked > ex.checked_at)
+          ) {
+            upsertStmt.run(
+              asStr(r.user_id),
+              dk,
+              it,
+              tid,
+              asStr(r.note_id),
+              asStr(r.title_or_excerpt),
+              asStr(r.author_nickname),
+              asStr(r.local_recorded_at),
+              asStr(r.same_day_platform_time_text),
+              asNullInt(r.same_day_estimated_ms),
+              asStr(r.next_day_verified_time_text),
+              asNullInt(r.verified_platform_ms),
+              asNullInt(r.capture_delay_minutes),
+              asNullInt(r.estimate_error_minutes),
+              asNullInt(r.diff_minutes),
+              asStr(r.status),
+              asStr(r.anomaly_reason),
+              asStr(r.review_note),
+              incChecked,
+              incReviewed
+            );
+            if (!ex) stats.recordsAdded++;
+          }
+        }
+      }
+
+      // 7. 语义去重追加表（利用现有行集合实现严格幂等合并）
+      const mergeAppendTable = (
+        rows: unknown,
+        existingSql: string,
+        keyOf: (row: Record<string, unknown>) => string,
+        insertSql: string,
+        paramsOf: (row: Record<string, unknown>) => Array<string | number | null>
+      ): void => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        const seen = new Set<string>();
+        for (const ex of this.db.prepare(existingSql).all() as Array<Record<string, unknown>>) {
+          seen.add(keyOf(ex));
+        }
+        const stmt = this.db.prepare(insertSql);
+        for (const item of rows) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const k = keyOf(rec);
+          if (!k || seen.has(k)) continue;
+          stmt.run(...paramsOf(rec));
+          seen.add(k);
+          stats.recordsAdded++;
+        }
+      };
+
+      mergeAppendTable(
+        tables.profile_snapshots,
+        'SELECT user_id, captured_at FROM profile_snapshots',
+        (r) => `${asStr(r.user_id)}|${asStr(r.captured_at)}`,
+        `INSERT INTO profile_snapshots (
+          user_id, red_id, nickname, gender, avatar, local_avatar_path, desc, ip_location,
+          follows_raw, follows_num, fans_raw, fans_num, interaction_raw, interaction_num,
+          date_key, captured_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.red_id),
+          asStr(r.nickname),
+          asStr(r.gender),
+          asStr(r.avatar),
+          asNullStr(r.local_avatar_path),
+          asStr(r.desc),
+          asStr(r.ip_location),
+          asStr(r.follows_raw, '0'),
+          asInt(r.follows_num),
+          asStr(r.fans_raw, '0'),
+          asInt(r.fans_num),
+          asStr(r.interaction_raw, '0'),
+          asInt(r.interaction_num),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.captured_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.note_metric_points,
+        'SELECT note_id, captured_at FROM note_metric_points',
+        (r) => `${asStr(r.note_id)}|${asStr(r.captured_at)}`,
+        `INSERT INTO note_metric_points (note_id, date_key, liked_num, collected_num, comment_num, captured_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.note_id),
+          asStr(r.date_key, getLocalDateKey()),
+          asInt(r.liked_num),
+          asInt(r.collected_num),
+          asInt(r.comment_num),
+          asStr(r.captured_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.note_revisions,
+        'SELECT note_id, changed_at, old_title, new_title, old_desc, new_desc FROM note_revisions',
+        (r) =>
+          `${asStr(r.note_id)}|${asStr(r.changed_at)}|${asStr(r.old_title)}|${asStr(r.new_title)}|${asStr(r.old_desc)}|${asStr(r.new_desc)}`,
+        `INSERT INTO note_revisions (
+          note_id, old_title, new_title, old_desc, new_desc, old_images_json, new_images_json,
+          edited_at_ms, edited_time_text, rendered_time_text, estimated_edit_window, changed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.note_id),
+          asStr(r.old_title),
+          asStr(r.new_title),
+          asStr(r.old_desc),
+          asStr(r.new_desc),
+          asStr(r.old_images_json, '[]'),
+          asStr(r.new_images_json, '[]'),
+          asNullInt(r.edited_at_ms),
+          asStr(r.edited_time_text),
+          asStr(r.rendered_time_text),
+          asNullStr(r.estimated_edit_window),
+          asStr(r.changed_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.avatar_history,
+        'SELECT user_id, sha256, local_path FROM avatar_history',
+        (r) => `${asStr(r.user_id)}|${asStr(r.sha256)}|${asStr(r.local_path)}`,
+        `INSERT INTO avatar_history (user_id, avatar_key, sha256, remote_url, local_path, captured_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.avatar_key),
+          asStr(r.sha256),
+          asStr(r.remote_url),
+          asStr(r.local_path),
+          asStr(r.captured_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.ip_history,
+        'SELECT user_id, source, note_id, ip_location, previous_ip, captured_at FROM ip_history',
+        (r) =>
+          `${asStr(r.user_id)}|${asStr(r.source)}|${asStr(r.note_id)}|${asStr(r.ip_location)}|${asStr(r.previous_ip)}|${asStr(r.captured_at)}`,
+        `INSERT INTO ip_history (user_id, ip_location, previous_ip, source, note_id, estimated_change_window, date_key, captured_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.ip_location),
+          asNullStr(r.previous_ip),
+          asStr(r.source, 'PROFILE'),
+          asNullStr(r.note_id),
+          asNullStr(r.estimated_change_window),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.captured_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.profile_field_history,
+        'SELECT user_id, field, old_value, new_value, captured_at FROM profile_field_history',
+        (r) =>
+          `${asStr(r.user_id)}|${asStr(r.field)}|${asStr(r.old_value)}|${asStr(r.new_value)}|${asStr(r.captured_at)}`,
+        `INSERT INTO profile_field_history (user_id, field, old_value, new_value, estimated_change_window, date_key, captured_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.field),
+          asNullStr(r.old_value),
+          asStr(r.new_value),
+          asNullStr(r.estimated_change_window),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.captured_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.events,
+        'SELECT user_id, event_type, note_id, comment_id, created_at, title FROM events',
+        (r) =>
+          `${asStr(r.user_id)}|${asStr(r.event_type)}|${asStr(r.note_id)}|${asStr(r.comment_id)}|${asStr(r.created_at)}|${asStr(r.title)}`,
+        `INSERT INTO events (
+          user_id, event_type, title, body, note_id, comment_id, level, should_push,
+          triggers_burst, is_activity, before_json, after_json, pushed, push_error, date_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.event_type),
+          asStr(r.title),
+          asStr(r.body),
+          asNullStr(r.note_id),
+          asNullStr(r.comment_id),
+          asStr(r.level, 'active'),
+          asInt(r.should_push),
+          asInt(r.triggers_burst),
+          asInt(r.is_activity, 1),
+          asNullStr(r.before_json),
+          asNullStr(r.after_json),
+          asInt(r.pushed),
+          asNullStr(r.push_error),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.created_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.comparison_records,
+        'SELECT user_id, compare_type, note_id, comment_id, detected_change_time, summary_text FROM comparison_records',
+        (r) =>
+          `${asStr(r.user_id)}|${asStr(r.compare_type)}|${asStr(r.note_id)}|${asStr(r.comment_id)}|${asStr(r.detected_change_time)}|${asStr(r.summary_text)}`,
+        `INSERT INTO comparison_records (
+          user_id, date_key, compare_type, note_id, comment_id, note_title, author_nickname,
+          local_saved_content, new_content_if_edited, local_photo_paths_json, note_publish_time,
+          comment_publish_time, first_captured_time, last_seen_alive_time, detected_change_time,
+          estimated_action_time_text, survival_minutes, summary_text, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.compare_type),
+          asStr(r.note_id),
+          asNullStr(r.comment_id),
+          asStr(r.note_title),
+          asStr(r.author_nickname),
+          asStr(r.local_saved_content),
+          asNullStr(r.new_content_if_edited),
+          asStr(r.local_photo_paths_json, '[]'),
+          asStr(r.note_publish_time),
+          asNullStr(r.comment_publish_time),
+          asStr(r.first_captured_time),
+          asNullStr(r.last_seen_alive_time),
+          asStr(r.detected_change_time),
+          asStr(r.estimated_action_time_text),
+          asNullInt(r.survival_minutes),
+          asStr(r.summary_text),
+          asStr(r.created_at, nowIso()),
+        ]
+      );
+
+      mergeAppendTable(
+        tables.patrol_runs,
+        'SELECT user_id, run_type, started_at FROM patrol_runs',
+        (r) => `${asStr(r.user_id)}|${asStr(r.run_type)}|${asStr(r.started_at)}`,
+        `INSERT INTO patrol_runs (
+          user_id, run_type, status, notes_scanned, comments_scanned, events_count,
+          error_msg, date_key, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (r) => [
+          asStr(r.user_id),
+          asStr(r.run_type),
+          asStr(r.status, 'OK'),
+          asInt(r.notes_scanned),
+          asInt(r.comments_scanned),
+          asInt(r.events_count),
+          asNullStr(r.error_msg),
+          asStr(r.date_key, getLocalDateKey()),
+          asStr(r.started_at, nowIso()),
+          asStr(r.finished_at, nowIso()),
+        ]
+      );
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return stats;
   }
 }

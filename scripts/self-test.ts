@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { serve } from '@hono/node-server';
 import {
   parseImportedCookiesInput,
   selectNewCommentUsersForRedId,
@@ -22,6 +24,7 @@ import {
   resolveDashboardBaseUrl,
 } from '../src/shared/utils.ts';
 import { MonitorDatabase } from '../src/storage/database.ts';
+import { executeCloudSync, normalizeSyncRelPath } from '../src/storage/sync.ts';
 import { createWebApp } from '../src/web/server.ts';
 
 async function runSelfTest(): Promise<void> {
@@ -548,6 +551,10 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_qqMailUser') &&
         htmlBody.includes('cfg_qqMailAuthCode') &&
         htmlBody.includes('cfg_publicBaseUrl') &&
+        htmlBody.includes('cfg_cloudSyncUrl') &&
+        htmlBody.includes('cfg_cloudSyncPassword') &&
+        htmlBody.includes('syncBothBtn') &&
+        htmlBody.includes('runCloudSync') &&
         htmlBody.includes('cloudLoginModal') &&
         htmlBody.includes('exportCookies') &&
         htmlBody.includes('importCookies') &&
@@ -1064,8 +1071,304 @@ async function runSelfTest(): Promise<void> {
     }
     console.log('✓ [通过] 8. 云端模式（Cookie 多格式解析、公网链接、纯 HTTP/HTTPS 密码鉴权与健康检查）');
 
+    // ------------------------------------------------------------------
+    // 测试 9：本地 ⇄ 云端一键无损合并同步（真实 HTTP + 密码鉴权 + 增量图文文件 + 严格幂等）
+    // ------------------------------------------------------------------
+    // 9.1 路径安全防越权校验
+    assert.equal(normalizeSyncRelPath('../config/config.local.json'), null);
+    assert.equal(normalizeSyncRelPath('database/monitor.db'), null);
+    assert.equal(normalizeSyncRelPath('photos/notes/n1/img_1.webp'), 'photos/notes/n1/img_1.webp');
+    assert.equal(normalizeSyncRelPath('reports/daily-report-2099-05-01.md'), 'reports/daily-report-2099-05-01.md');
+
+    const tmpSyncBase = fs.mkdtempSync(path.join(os.tmpdir(), 'xhs-sync-test-'));
+    const localSyncStorage = path.join(tmpSyncBase, 'local-storage');
+    const cloudSyncStorage = path.join(tmpSyncBase, 'cloud-storage');
+    const localSyncDb = new MonitorDatabase(':memory:');
+    const cloudSyncDb = new MonitorDatabase(':memory:');
+    const cloudSyncScheduler = new MonitorScheduler(cloudSyncDb, {
+      ...testConfig,
+      targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/sync_uid_001',
+    });
+    const prevSyncPwd = process.env.WEB_PASSWORD;
+    let cloudServer: ReturnType<typeof serve> | null = null;
+
+    try {
+      process.env.WEB_PASSWORD = 'sync-test-password-888';
+
+      // 构造本地独有数据：1篇已删老帖 + 本地图片 + 1篇共有帖(早期时间+锁定时间+旧赞10) + 本地 IP
+      localSyncDb.setMeta('web_auth_salt', 'local-private-salt-must-not-leak');
+      localSyncDb.setMeta('baseline_completed:sync_uid_001', '1');
+      const localDumpCheck = localSyncDb.exportSyncDump();
+      assert.ok(
+        !localDumpCheck.tables.kv_meta.some((m) => String(m.key || '').startsWith('web_auth_')),
+        '导出数据包绝不能包含 web_auth_salt 私有盐值'
+      );
+
+      await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: {
+            userId: 'sync_uid_001',
+            redId: 'sync_red_1',
+            nickname: '同步测试博主',
+            gender: '女',
+            avatar: 'https://example.com/sync_av.webp',
+            desc: '初始签名',
+            ipLocation: '上海',
+            followsRaw: '10',
+            followsNum: 10,
+            fansRaw: '100',
+            fansNum: 100,
+            interactionRaw: '200',
+            interactionNum: 200,
+          },
+          notes: [
+            {
+              noteId: 'sync_note_local_deleted',
+              xsecToken: 'tok_del',
+              title: '本地抢救的已删笔记',
+              desc: '只在本地保存了原文和原图',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 10, 0, 0).getTime(),
+              updatedAt: new Date(2099, 5, 1, 10, 0, 0).getTime(),
+              renderedTimeText: '2099-06-01 10:00',
+              ipLocation: '上海',
+              likedRaw: '5',
+              likedNum: 5,
+              collectedRaw: '2',
+              collectedNum: 2,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://example.com/del.webp',
+              imageUrls: ['https://example.com/del.webp'],
+              detailLoaded: true,
+            },
+            {
+              noteId: 'sync_note_shared',
+              xsecToken: 'tok_shared',
+              title: '双方共有的老笔记',
+              desc: '共有正文',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              updatedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              renderedTimeText: '昨天 12:00',
+              ipLocation: '上海',
+              likedRaw: '10',
+              likedNum: 10,
+              collectedRaw: '3',
+              collectedNum: 3,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://example.com/s1.webp',
+              imageUrls: ['https://example.com/s1.webp'],
+              detailLoaded: true,
+            },
+          ],
+          noteComments: new Map(),
+        },
+        localSyncDb,
+        { ...testConfig, targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/sync_uid_001' },
+        { skipMediaDownload: true, overrideNowIso: '2099-06-01T14:00:00.000Z' }
+      );
+      const localDelNote = localSyncDb.getNote('sync_note_local_deleted')!;
+      localSyncDb.upsertNote({
+        ...localDelNote,
+        status: 'DELETED',
+        deletedDetectedAt: '2099-06-01T15:00:00.000Z',
+        estimatedDeletedAt: '2099-06-01T14:30:00.000Z',
+        estimatedDeleteWindow: '2099-06-01 14:00 ~ 15:00',
+      });
+      const localSharedNote = localSyncDb.getNote('sync_note_shared')!;
+      localSyncDb.upsertNote({
+        ...localSharedNote,
+        verifiedPublishMs: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+        verifiedTimeText: '2099-06-01 12:00:00',
+        localPhotoPaths: ['/photos/notes/sync_note_shared/img_1.webp'],
+      });
+
+      // 写入本地测试图片与图文备份 JSON
+      const localDelDir = path.join(localSyncStorage, 'photos', 'notes', 'sync_note_local_deleted');
+      fs.mkdirSync(localDelDir, { recursive: true });
+      fs.writeFileSync(path.join(localDelDir, 'img_1.webp'), Buffer.from('LOCAL-DELETED-IMG-BYTES'));
+      fs.writeFileSync(path.join(localDelDir, '笔记图文信息备份.json'), JSON.stringify({ noteId: 'sync_note_local_deleted' }));
+
+      // 构造云端独有数据：1篇云端新帖 + 云端图片 + 共有帖的新互动数99与第2张图
+      await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: {
+            userId: 'sync_uid_001',
+            redId: 'sync_red_1',
+            nickname: '同步测试博主',
+            gender: '女',
+            avatar: 'https://example.com/sync_av.webp',
+            desc: '初始签名',
+            ipLocation: '北京',
+            followsRaw: '11',
+            followsNum: 11,
+            fansRaw: '120',
+            fansNum: 120,
+            interactionRaw: '350',
+            interactionNum: 350,
+          },
+          notes: [
+            {
+              noteId: 'sync_note_shared',
+              xsecToken: 'tok_shared_new',
+              title: '双方共有的老笔记',
+              desc: '共有正文',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+              updatedAt: new Date(2099, 5, 2, 10, 0, 0).getTime(),
+              renderedTimeText: '06-01',
+              ipLocation: '北京',
+              likedRaw: '99',
+              likedNum: 99,
+              collectedRaw: '20',
+              collectedNum: 20,
+              commentRaw: '1',
+              commentNum: 1,
+              coverUrl: 'https://example.com/s1.webp',
+              imageUrls: ['https://example.com/s1.webp', 'https://example.com/s2.webp'],
+              detailLoaded: true,
+            },
+            {
+              noteId: 'sync_note_cloud_new',
+              xsecToken: 'tok_cloud',
+              title: '云端新捕获的笔记',
+              desc: '关机期间云端抓到的',
+              noteType: 'normal',
+              publishedAt: new Date(2099, 5, 2, 9, 0, 0).getTime(),
+              updatedAt: new Date(2099, 5, 2, 9, 0, 0).getTime(),
+              renderedTimeText: '刚刚',
+              ipLocation: '北京',
+              likedRaw: '12',
+              likedNum: 12,
+              collectedRaw: '4',
+              collectedNum: 4,
+              commentRaw: '0',
+              commentNum: 0,
+              coverUrl: 'https://example.com/c1.webp',
+              imageUrls: ['https://example.com/c1.webp'],
+              detailLoaded: true,
+            },
+          ],
+          noteComments: new Map(),
+        },
+        cloudSyncDb,
+        { ...testConfig, targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/sync_uid_001' },
+        { skipMediaDownload: true, overrideNowIso: '2099-06-02T09:30:00.000Z' }
+      );
+      cloudSyncDb.mergeSyncDump({
+        schemaVersion: 1,
+        exportedAt: '2099-06-02T09:31:00.000Z',
+        tables: {
+          ...cloudSyncDb.exportSyncDump().tables,
+          notes: [
+            {
+              ...cloudSyncDb.exportSyncDump().tables.notes.find((n) => n.note_id === 'sync_note_shared')!,
+              local_photo_paths_json: JSON.stringify(['/photos/notes/sync_note_shared/img_2.webp']),
+            },
+          ],
+        },
+      });
+      const cloudNewDir = path.join(cloudSyncStorage, 'photos', 'notes', 'sync_note_cloud_new');
+      fs.mkdirSync(cloudNewDir, { recursive: true });
+      fs.writeFileSync(path.join(cloudNewDir, 'img_1.webp'), Buffer.from('CLOUD-NEW-IMG-BYTES'));
+
+      // 启动真实 HTTP 云端测试服务（随机空闲端口）
+      const cloudApp = createWebApp(cloudSyncDb, cloudSyncScheduler, {
+        storageRoot: cloudSyncStorage,
+      });
+      const cloudPort = await new Promise<number>((resolve) => {
+        cloudServer = serve(
+          { fetch: cloudApp.fetch, hostname: '127.0.0.1', port: 0 },
+          (info) => resolve(info.port)
+        );
+      });
+      const remoteUrl = `http://127.0.0.1:${cloudPort}`;
+
+      // 9.2 密码错误必须被清晰拦截
+      const badSync = await executeCloudSync(localSyncDb, {
+        remoteUrl,
+        remotePassword: 'wrong-password',
+        direction: 'BOTH',
+        localStorageRoot: localSyncStorage,
+      });
+      assert.equal(badSync.ok, false, '错误密码同步必须被拒绝');
+
+      // 9.3 首次双向无损合并同步
+      const sync1 = await executeCloudSync(localSyncDb, {
+        remoteUrl,
+        remotePassword: 'sync-test-password-888',
+        direction: 'BOTH',
+        localStorageRoot: localSyncStorage,
+      });
+      assert.equal(sync1.ok, true, `首次双向合并同步应成功，实际错误: ${sync1.message}`);
+      assert.equal(sync1.filesDownloaded, 1, '应从云端增量下载 1 个缺失图片');
+      assert.equal(sync1.filesUploaded, 2, '应向云端增量上传 2 个本地缺失文件');
+
+      // 校验双方均拥有全部 3 篇笔记与完整合并后的共有笔记属性
+      assert.equal(localSyncDb.getAllNotes('sync_uid_001').length, 3, '本地应拥有合并后的全部 3 篇笔记');
+      assert.equal(cloudSyncDb.getAllNotes('sync_uid_001').length, 3, '云端应拥有合并后的全部 3 篇笔记');
+      assert.equal(cloudSyncDb.getNote('sync_note_local_deleted')?.status, 'DELETED', '云端应完整保留本地已删帖状态');
+
+      const mergedLocalShared = localSyncDb.getNote('sync_note_shared')!;
+      const mergedCloudShared = cloudSyncDb.getNote('sync_note_shared')!;
+      for (const shared of [mergedLocalShared, mergedCloudShared]) {
+        assert.equal(shared.verifiedTimeText, '2099-06-01 12:00:00', '共有帖必须保留本地已锁定的精确发布时间');
+        assert.equal(shared.likedNum, 99, '共有帖必须合并云端最新点赞数 99');
+        assert.equal(shared.firstSeenAt, '2099-06-01T14:00:00.000Z', '共有帖必须保留更早的首次发现时间');
+        assert.deepEqual(
+          [...shared.localPhotoPaths].sort(),
+          ['/photos/notes/sync_note_shared/img_1.webp', '/photos/notes/sync_note_shared/img_2.webp'],
+          '共有帖图片路径必须取双方并集'
+        );
+      }
+
+      // 校验双方硬盘上的图片字节完全一致
+      assert.equal(
+        fs.readFileSync(path.join(localSyncStorage, 'photos', 'notes', 'sync_note_cloud_new', 'img_1.webp'), 'utf-8'),
+        'CLOUD-NEW-IMG-BYTES'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(cloudSyncStorage, 'photos', 'notes', 'sync_note_local_deleted', 'img_1.webp'), 'utf-8'),
+        'LOCAL-DELETED-IMG-BYTES'
+      );
+
+      // 9.4 再次执行双向合并：严格幂等（0 新增、0 更新、0 重复文件传输）
+      const sync2 = await executeCloudSync(localSyncDb, {
+        remoteUrl,
+        remotePassword: 'sync-test-password-888',
+        direction: 'BOTH',
+        localStorageRoot: localSyncStorage,
+      });
+      assert.equal(sync2.ok, true);
+      assert.equal(sync2.filesDownloaded, 0, '二次同步不应重复下载已有文件');
+      assert.equal(sync2.filesUploaded, 0, '二次同步不应重复上传已有文件');
+      assert.equal(sync2.pulled?.notesInserted, 0);
+      assert.equal(sync2.pulled?.notesUpdated, 0);
+      assert.equal(sync2.pulled?.recordsAdded, 0);
+      assert.equal(sync2.pushed?.notesInserted, 0);
+      assert.equal(sync2.pushed?.notesUpdated, 0);
+      assert.equal(sync2.pushed?.recordsAdded, 0);
+    } finally {
+      if (prevSyncPwd === undefined) delete process.env.WEB_PASSWORD;
+      else process.env.WEB_PASSWORD = prevSyncPwd;
+      if (cloudServer) {
+        await new Promise<void>((resolve) => cloudServer!.close(() => resolve()));
+      }
+      cloudSyncScheduler.stop();
+      localSyncDb.close();
+      cloudSyncDb.close();
+      fs.rmSync(tmpSyncBase, { recursive: true, force: true });
+    }
+    console.log('✓ [通过] 9. 本地 ⇄ 云端一键无损合并同步（真实 HTTP 鉴权、全表去重、增量图文与二次幂等校验）');
+
     console.log('==============================================================');
-    console.log('  全部 8 大核心测试场景 100% 通过！');
+    console.log('  全部 9 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

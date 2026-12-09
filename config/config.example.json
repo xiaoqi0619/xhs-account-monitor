@@ -24,6 +24,8 @@
   "pushDailyReportToBark": true,
   "port": 3000,
   "publicBaseUrl": "",
+  "cloudSyncUrl": "",
+  "cloudSyncPassword": "",
   "chromeExecutablePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "headless": true
 }

@@ -142,6 +142,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   pushDailyReportToBark: true,
   port: 3000,
   publicBaseUrl: '',
+  cloudSyncUrl: '',
+  cloudSyncPassword: '',
   chromeExecutablePath: detectChromePath(),
   headless: true,
 };
@@ -277,6 +279,8 @@ export function loadConfig(): AppConfig {
     merged.fetchCommentUserRedId = true;
     merged.qqMailUser = normalizeQqMailAddress(merged.qqMailUser);
     merged.qqMailAuthCode = normalizeQqMailAuthCode(merged.qqMailAuthCode);
+    merged.cloudSyncUrl = normalizePublicBaseUrl(merged.cloudSyncUrl);
+    merged.cloudSyncPassword = String(merged.cloudSyncPassword || '').trim();
     merged.maxCommentUserQueriesPerRun = Math.max(
       0,
       Math.min(30, Number(merged.maxCommentUserQueriesPerRun ?? 5))
@@ -332,6 +336,8 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
   );
   next.nextDaySummaryTime = normalizeTimeHHMM(next.nextDaySummaryTime, '00:02');
   next.publicBaseUrl = normalizePublicBaseUrl(next.publicBaseUrl);
+  next.cloudSyncUrl = normalizePublicBaseUrl(next.cloudSyncUrl);
+  next.cloudSyncPassword = String(next.cloudSyncPassword || '').trim();
   if (isHeadlessServerEnv()) {
     next.headless = true;
   }

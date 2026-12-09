@@ -113,24 +113,21 @@ docker compose logs -f
 
 ---
 
-## 可选：迁移本地已有历史数据库与照片
+## 本地 ⇄ 云端一键无损合并同步（整合历史图文）
 
-如果你已经在本地 Windows 跑了一段时间，想把本地历史记录无损迁移到云端：
+如果你之前已经在本地 Windows 跑了一段时间，想把本地历史笔记/已删帖原图和云端最新监控内容**整合到一起**（两边最终都保留完整并集），无需手动拷贝文件，直接在控制台一键合并即可：
 
-1. 先暂停云端服务：
+1. **先确保云端代码已更新到最新版本**（若之前已部署，在云服务器执行）：
    ```bash
-   sudo systemctl stop xhs-monitor
-   # Docker 部署则执行: docker compose stop
+   cd ~/xhs-account-monitor && git pull && sudo systemctl restart xhs-monitor
    ```
-2. 将本地项目的以下文件/目录上传覆盖到云端对应目录：
-   - `config/config.local.json`（监控目标、Bark Key、QQ 邮箱等配置；注意云端会自动忽略其中的 Windows `chromeExecutablePath` 并应用 `.env` 中的 `PUBLIC_URL`）
-   - `storage/database/monitor.db`（历史数据库）
-   - `storage/photos/`（已备份的头像与作品原图）
-3. 恢复权限并重启服务：
-   ```bash
-   sudo chown -R $USER:$USER ~/xhs-account-monitor/config ~/xhs-account-monitor/storage
-   sudo systemctl start xhs-monitor
-   ```
+2. 在**本地 Windows 控制台**进入 **「设置 → 云端数据同步」**：
+   - **云端地址**：填 `http://<你的服务器公网IP>:3000`
+   - **云端密码**：填云端 `.env` 中设置的 `WEB_PASSWORD`
+3. 点击 **「双向合并」**（也可按需单独点 **「本地 → 云端」** 或 **「云端 → 本地」**）：
+   - **数据库全表无损合并**：保留双方所有笔记（含已删帖快照与编辑历史）、评论、IP/头像/资料历史、变动对比与每日汇总，按业务主键严格去重，重复点击也不会产生重复记录；
+   - **图片与报告增量传输**：自动比对 `storage/photos/` 与 `storage/reports/` 文件清单，只上传/下载缺失的文件；
+   - **安全隔离**：绝不覆盖任何一方的 `.env` 密码或小红书登录态。
 
 ---
 

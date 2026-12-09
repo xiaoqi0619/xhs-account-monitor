@@ -2042,6 +2042,46 @@ export function renderDashboardHtml(): string {
               </div>
             </div>
 
+            <div>
+              <h2 class="settings-section-title">云端数据同步</h2>
+              <div class="panel">
+                <div class="settings-row">
+                  <label class="settings-label" for="cfg_cloudSyncUrl">
+                    <span>云端地址</span>
+                    <span class="info-tip" tabindex="0" data-tip="填写云端控制台地址（如 http://服务器IP:3000）；同步采用无损去重合并，保留双方全部历史笔记、原图与记录">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <input id="cfg_cloudSyncUrl" class="input mono" placeholder="http://服务器IP:3000" />
+                </div>
+                <div class="settings-row">
+                  <label class="settings-label" for="cfg_cloudSyncPassword">
+                    <span>云端密码</span>
+                    <span class="info-tip" tabindex="0" data-tip="云端 .env 中配置的 WEB_PASSWORD；若云端未设置密码则留空">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <input id="cfg_cloudSyncPassword" type="password" autocomplete="off" class="input mono" placeholder="云端访问密码（未设可留空）" />
+                </div>
+                <div class="settings-row">
+                  <span class="settings-label">
+                    <span>一键合并同步</span>
+                    <span class="info-tip" tabindex="0" data-tip="双向合并会将本地历史图文推给云端并拉回云端新增内容，使两边完整一致；图片与报告仅增量传输缺失文件">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </span>
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-primary" id="syncBothBtn" onclick="runCloudSync('BOTH')">双向合并</button>
+                      <button type="button" class="btn" id="syncPushBtn" onclick="runCloudSync('PUSH')">本地 → 云端</button>
+                      <button type="button" class="btn" id="syncPullBtn" onclick="runCloudSync('PULL')">云端 → 本地</button>
+                    </div>
+                    <div id="syncStatusLine" class="hidden" style="font-size:12px;color:var(--text-secondary);"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div style="display:flex;justify-content:flex-end;gap:8px;">
               <button type="button" class="btn btn-primary" id="saveSettingsBtn" onclick="handleSaveSettingsClick()">保存设置</button>
             </div>
@@ -2145,6 +2185,7 @@ export function renderDashboardHtml(): string {
     let lightboxImages = [];
     let cloudLoginPollTimer = null;
     let cloudLoginTab = 'qr';
+    let cloudSyncPollTimer = null;
     let lightboxIndex = 0;
     let lightboxRegistry = {};
     let lightboxGroupSeq = 0;
@@ -2698,6 +2739,8 @@ export function renderDashboardHtml(): string {
           document.getElementById('cfg_qqMailUser').value = cfg.qqMailUser || '';
           document.getElementById('cfg_qqMailAuthCode').value = cfg.qqMailAuthCode || '';
           document.getElementById('cfg_publicBaseUrl').value = cfg.publicBaseUrl || '';
+          document.getElementById('cfg_cloudSyncUrl').value = cfg.cloudSyncUrl || '';
+          document.getElementById('cfg_cloudSyncPassword').value = cfg.cloudSyncPassword || '';
           document.getElementById('cfg_chromeExecutablePath').value = cfg.chromeExecutablePath || '';
           document.getElementById('cfg_headless').value = String(cfg.headless !== false);
           urlEl.dataset.loaded = '1';
@@ -3457,6 +3500,92 @@ export function renderDashboardHtml(): string {
       location.replace('/login');
     }
 
+    function setSyncButtonsDisabled(disabled) {
+      ['syncBothBtn', 'syncPushBtn', 'syncPullBtn'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = disabled;
+      });
+    }
+
+    function stopCloudSyncPolling() {
+      if (cloudSyncPollTimer) {
+        clearInterval(cloudSyncPollTimer);
+        cloudSyncPollTimer = null;
+      }
+    }
+
+    async function pollCloudSyncStatus() {
+      try {
+        const res = await fetch('/api/actions/sync/status').then(function(r) { return r.json(); });
+        if (!res || !res.ok || !res.state) return;
+        const st = res.state;
+        const line = document.getElementById('syncStatusLine');
+        if (line && st.message) {
+          line.textContent = st.message;
+          line.classList.remove('hidden');
+        }
+        if (!st.running) {
+          stopCloudSyncPolling();
+          setSyncButtonsDisabled(false);
+          const ok = Boolean(st.lastResult && st.lastResult.ok);
+          if (line) {
+            line.style.color = ok ? 'var(--ok)' : 'var(--danger)';
+          }
+          showToast(st.message || (ok ? '同步完成' : '同步失败'), ok ? 'ok' : 'danger');
+          if (ok) {
+            cachedNotes = [];
+            loadOverview();
+            if (activeTab === 'archive') loadArchiveNotes();
+            if (activeTab === 'comparisons') loadComparisons();
+            if (activeTab === 'midnight') loadDailyReport();
+          }
+        }
+      } catch (e) {
+        // ignore transient poll error
+      }
+    }
+
+    async function runCloudSync(direction) {
+      const urlEl = document.getElementById('cfg_cloudSyncUrl');
+      const pwdEl = document.getElementById('cfg_cloudSyncPassword');
+      const cloudSyncUrl = (urlEl && urlEl.value || '').trim();
+      const cloudSyncPassword = (pwdEl && pwdEl.value || '').trim();
+      if (!cloudSyncUrl) {
+        showToast('请先填写云端地址（如 http://服务器IP:3000）', 'warn');
+        if (urlEl) urlEl.focus();
+        return;
+      }
+      setSyncButtonsDisabled(true);
+      const line = document.getElementById('syncStatusLine');
+      if (line) {
+        line.style.color = 'var(--text-secondary)';
+        line.textContent = '正在连接云端并准备同步...';
+        line.classList.remove('hidden');
+      }
+      try {
+        const res = await fetch('/api/actions/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ direction, cloudSyncUrl, cloudSyncPassword })
+        }).then(function(r) { return r.json(); });
+        if (!res.ok) {
+          setSyncButtonsDisabled(false);
+          if (line) {
+            line.style.color = 'var(--danger)';
+            line.textContent = res.message || '同步启动失败';
+          }
+          showToast(res.message || '同步启动失败', 'danger');
+          return;
+        }
+        stopCloudSyncPolling();
+        pollCloudSyncStatus();
+        cloudSyncPollTimer = setInterval(pollCloudSyncStatus, 900);
+      } catch (e) {
+        setSyncButtonsDisabled(false);
+        showToast('同步请求失败，请重试', 'danger');
+      }
+    }
+
     async function handleSaveSettingsClick() {
       const nextUrl = document.getElementById('cfg_targetProfileUrl').value.trim();
       const prevUrl = (currentState && currentState.config && currentState.config.targetProfileUrl) || '';
@@ -3496,6 +3625,8 @@ export function renderDashboardHtml(): string {
           qqMailUser: document.getElementById('cfg_qqMailUser').value.trim(),
           qqMailAuthCode: document.getElementById('cfg_qqMailAuthCode').value.trim(),
           publicBaseUrl: document.getElementById('cfg_publicBaseUrl').value.trim(),
+          cloudSyncUrl: document.getElementById('cfg_cloudSyncUrl').value.trim(),
+          cloudSyncPassword: document.getElementById('cfg_cloudSyncPassword').value.trim(),
           chromeExecutablePath: document.getElementById('cfg_chromeExecutablePath').value.trim(),
           headless: document.getElementById('cfg_headless').value === 'true'
         };
