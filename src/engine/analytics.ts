@@ -183,7 +183,6 @@ export function buildMultiDayProfileAnalytics(
       ? shiftDateKey(todayKey, -29)
       : '2000-01-01';
 
-  const hourlyActivity = new Array<number>(24).fill(0);
   if (!userId) {
     return {
       range,
@@ -192,8 +191,6 @@ export function buildMultiDayProfileAnalytics(
       daysMonitored: 0,
       activeDays: 0,
       quietDays: 0,
-      hourlyActivity,
-      peakHoursText: '暂无数据',
       accountSummary: {
         followsNet: 0,
         fansNet: 0,
@@ -256,10 +253,6 @@ export function buildMultiDayProfileAnalytics(
   let profileFieldChanges = 0;
 
   for (const ev of events) {
-    if (ev.isActivity) {
-      const h = new Date(ev.createdAt).getHours();
-      if (h >= 0 && h < 24) hourlyActivity[h]++;
-    }
     switch (ev.eventType) {
       case 'NEW_NOTE':
         newNotes++;
@@ -289,17 +282,6 @@ export function buildMultiDayProfileAnalytics(
         break;
     }
   }
-
-  const maxHour = Math.max(...hourlyActivity);
-  const peakHoursText =
-    maxHour > 0
-      ? hourlyActivity
-          .map((cnt, h) => ({ cnt, h }))
-          .filter((x) => x.cnt === maxHour)
-          .slice(0, 3)
-          .map((x) => `${String(x.h).padStart(2, '0')}:00–${String(x.h).padStart(2, '0')}:59`)
-          .join('、')
-      : '暂无明显高峰时段';
 
   const bounds = db.getProfileBoundsInRange(userId, startDateKey, endDateKey);
   const latestProfile = db.getLatestProfile(userId);
@@ -346,8 +328,6 @@ export function buildMultiDayProfileAnalytics(
     daysMonitored,
     activeDays,
     quietDays,
-    hourlyActivity,
-    peakHoursText,
     accountSummary: {
       followsNet: (pEnd?.followsNum ?? 0) - (pStart?.followsNum ?? 0),
       fansNet: (pEnd?.fansNum ?? 0) - (pStart?.fansNum ?? 0),

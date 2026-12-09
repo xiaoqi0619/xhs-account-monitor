@@ -60,7 +60,6 @@ async function bootstrap(): Promise<void> {
           hasWebPassword ? '已开启（需输入 WEB_PASSWORD 登录）' : '未开启（仅本地访问建议）'
         }`
       );
-      console.log(`  次日0点汇总与时间对照时刻: 每日 ${config.nextDaySummaryTime}`);
       console.log('==============================================================');
       if (!isCloud) {
         openBrowserUrl(localUrl);

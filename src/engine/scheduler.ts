@@ -291,10 +291,6 @@ export class MonitorScheduler {
       nextFullScanAt: this.nextFullScanAtMs ? new Date(this.nextFullScanAtMs).toISOString() : null,
       nextRunDelayMs: this.nextRunDelayMs,
       serverNow: nowIso(),
-      nextMidnightSummaryTime: this.config.nextDaySummaryTime,
-      lastReconciledDate: targetUid
-        ? this.db.getMeta(`last_reconciled_date:${targetUid}`)
-        : null,
       lastError: this.lastError,
       totalRuns: this.totalRuns,
       lastChangesCount: this.lastChangesCount,
@@ -677,7 +673,11 @@ export class MonitorScheduler {
         startedAt,
       });
 
-      // 将最新一轮的本地备份与变动记录提取为复盘分析快照存入本地库
+      // 每次检查主页或笔记完成后，立即同步更新当日「每日汇总」与「复盘分析」本地存档
+      runMidnightReconcileAndDailySummary(this.db, this.config, getLocalDateKey(), {
+        isNextDayVerified: false,
+        emitPushEvent: false,
+      });
       refreshAllReviewAnalyticsSnapshots(this.db, resolvedUid);
 
       // 分层调度：发现有效变动（或夜间主页数据变动并已升级全量检查）切入高频追踪，连续 N 轮无新动静恢复常态/夜间模式
@@ -762,7 +762,7 @@ export class MonitorScheduler {
     const curHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
     ).padStart(2, '0')}`;
-    if (curHHMM < this.config.nextDaySummaryTime) return;
+    if (curHHMM < '00:02') return;
 
     const targetUid = this.getTargetUid();
     if (!targetUid) return;
@@ -783,19 +783,18 @@ export class MonitorScheduler {
       return;
     }
 
-    await this.triggerReconcileForDate(yesterdayKey, true, { emitPushEvent: true });
+    await this.triggerReconcileForDate(yesterdayKey, true);
   }
 
   /**
-   * 触发指定日期的复盘与时间对照（支持先联网刷新小红书「昨天 HH:mm」精确时间）
+   * 静默补齐昨日笔记/评论的「昨天 HH:mm」精确时间并刷新指定日期的每日汇总存档
    */
   async triggerReconcileForDate(
     targetDateKey: string,
-    refreshOnlineFirst = true,
-    opts?: { emitPushEvent?: boolean }
+    refreshOnlineFirst = true
   ): Promise<{ ok: boolean; report?: DailyAnalyticsReport; message: string }> {
     if (this.reconcilingLock) {
-      return { ok: false, message: '正在执行复盘与时间对照，请稍候' };
+      return { ok: false, message: '正在更新每日汇总，请稍候' };
     }
     this.reconcilingLock = true;
 
@@ -812,22 +811,17 @@ export class MonitorScheduler {
         needRefreshIds.length > 0 &&
         !this.isRunningNow
       ) {
-        this.progressText = `次日0点复核：正在打开昨日 ${needRefreshIds.length} 篇相关笔记获取「昨天 HH:mm」具体时间...`;
+        this.progressText = `静默补齐昨日 ${needRefreshIds.length} 篇相关笔记的精确时间...`;
         await this.runOnce('MIDNIGHT_RECONCILE', needRefreshIds);
       }
 
       const isNextDay = getLocalDateKey() > targetDateKey;
-      const emitPushEvent = opts?.emitPushEvent ?? true;
-      const { report, events } = runMidnightReconcileAndDailySummary(
+      const { report } = runMidnightReconcileAndDailySummary(
         this.db,
         this.config,
         targetDateKey,
-        { isNextDayVerified: isNextDay, emitPushEvent }
+        { isNextDayVerified: isNextDay, emitPushEvent: false }
       );
-
-      if (emitPushEvent && events.length > 0) {
-        await this.notifier.notifyEvents(events, this.db);
-      }
       return {
         ok: true,
         report,

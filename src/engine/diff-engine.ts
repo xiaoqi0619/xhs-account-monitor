@@ -17,6 +17,7 @@ import {
   estimateDeletionWindow,
   extractIpFromRenderedTimeText,
   extractXhsImageKey,
+  formatApproximateTimeWindow,
   formatDateTime,
   formatDiffDelta,
   formatDurationMinutes,
@@ -401,6 +402,8 @@ export async function processCollectResult(
     }
   }
 
+  const profileChangeWin = formatApproximateTimeWindow(prevProfile?.capturedAt, runNow);
+
   if (!isBaselineRun && avatarChanged && localAvatar) {
     const oldAvatarPath = latestAvatarRec?.localPath || prevProfile?.localAvatarPath || '';
     const avatarPaths = [oldAvatarPath, localAvatar].filter(Boolean);
@@ -438,7 +441,11 @@ export async function processCollectResult(
       triggersBurst: true,
       isActivity: true,
       beforeSnapshot: { avatar: oldAvatarPath },
-      afterSnapshot: { avatar: localAvatar },
+      afterSnapshot: {
+        avatar: localAvatar,
+        changeWindow: profileChangeWin.windowLabel,
+        midpointIso: profileChangeWin.midpointIso,
+      },
     });
   }
 
@@ -519,7 +526,12 @@ export async function processCollectResult(
           triggersBurst: true,
           isActivity: true,
           beforeSnapshot: { ipLocation: latestIpRec.ipLocation, source: 'PROFILE' },
-          afterSnapshot: { ipLocation: cleanCurrentIp, source: 'PROFILE' },
+          afterSnapshot: {
+            ipLocation: cleanCurrentIp,
+            source: 'PROFILE',
+            changeWindow: profileChangeWin.windowLabel,
+            midpointIso: profileChangeWin.midpointIso,
+          },
         });
       }
     }
@@ -649,7 +661,12 @@ export async function processCollectResult(
           triggersBurst: true,
           isActivity: true,
           beforeSnapshot: { field: spec.field, value: latestRec.newValue },
-          afterSnapshot: { field: spec.field, value: spec.value },
+          afterSnapshot: {
+            field: spec.field,
+            value: spec.value,
+            changeWindow: profileChangeWin.windowLabel,
+            midpointIso: profileChangeWin.midpointIso,
+          },
         });
       }
     }
@@ -665,13 +682,18 @@ export async function processCollectResult(
           profile.followsNum,
           prevProfile.followsRaw,
           profile.followsRaw
-        )}`,
+        )}（${profileChangeWin.windowLabel}）`,
         level: 'timeSensitive',
         shouldPush: true,
         triggersBurst: true,
         isActivity: true,
-        beforeSnapshot: { follows: prevProfile.followsRaw },
-        afterSnapshot: { follows: profile.followsRaw },
+        beforeSnapshot: { follows: prevProfile.followsRaw, followsNum: prevProfile.followsNum },
+        afterSnapshot: {
+          follows: profile.followsRaw,
+          followsNum: profile.followsNum,
+          changeWindow: profileChangeWin.windowLabel,
+          midpointIso: profileChangeWin.midpointIso,
+        },
       });
     }
 
@@ -684,13 +706,18 @@ export async function processCollectResult(
           profile.fansNum,
           prevProfile.fansRaw,
           profile.fansRaw
-        )}`,
+        )}（${profileChangeWin.windowLabel}）`,
         level: 'active',
         shouldPush: true,
         triggersBurst: false,
-        isActivity: false,
-        beforeSnapshot: { fans: prevProfile.fansRaw },
-        afterSnapshot: { fans: profile.fansRaw },
+        isActivity: true,
+        beforeSnapshot: { fans: prevProfile.fansRaw, fansNum: prevProfile.fansNum },
+        afterSnapshot: {
+          fans: profile.fansRaw,
+          fansNum: profile.fansNum,
+          changeWindow: profileChangeWin.windowLabel,
+          midpointIso: profileChangeWin.midpointIso,
+        },
       });
     }
 
@@ -703,11 +730,21 @@ export async function processCollectResult(
           profile.interactionNum,
           prevProfile.interactionRaw,
           profile.interactionRaw
-        )}`,
+        )}（${profileChangeWin.windowLabel}）`,
         level: 'active',
         shouldPush: config.notifyOnLikeChange,
         triggersBurst: config.likeChangeTriggersBurst,
-        isActivity: config.likeChangeTriggersBurst,
+        isActivity: true,
+        beforeSnapshot: {
+          interaction: prevProfile.interactionRaw,
+          interactionNum: prevProfile.interactionNum,
+        },
+        afterSnapshot: {
+          interaction: profile.interactionRaw,
+          interactionNum: profile.interactionNum,
+          changeWindow: profileChangeWin.windowLabel,
+          midpointIso: profileChangeWin.midpointIso,
+        },
       });
     }
   }
@@ -817,13 +854,14 @@ export async function processCollectResult(
       if (!isBaselineRun) {
         const pubDisplay =
           timeResolved.verifiedText || timeResolved.cleanRendered || formatDateTime(runNow);
+        const newNoteWin = formatApproximateTimeWindow(prevProfile?.capturedAt, runNow);
         pushEvent({
           eventType: 'NEW_NOTE',
           title: `【新发笔记】${displayName}：《${truncateText(newRow.title, 28)}》`,
           body: `发布时间：${pubDisplay} | 正文：${truncateText(
             newRow.desc || newRow.title,
             80
-          )}（已备份 ${localPhotos.length} 张原图）`,
+          )}（已备份 ${localPhotos.length} 张原图，${newNoteWin.windowLabel}）`,
           noteId: note.noteId,
           level: 'timeSensitive',
           shouldPush: true,
@@ -834,6 +872,8 @@ export async function processCollectResult(
             desc: newRow.desc,
             renderedTimeText: newRow.firstRenderedTimeText,
             localPhotoPaths: localPhotos,
+            changeWindow: newNoteWin.windowLabel,
+            midpointIso: newNoteWin.midpointIso,
           },
         });
       }
@@ -910,6 +950,7 @@ export async function processCollectResult(
           summaryText: noteIpSummary,
         });
 
+        const noteIpApprox = formatApproximateTimeWindow(existing.lastSeenAt, runNow);
         pushEvent({
           eventType: 'IP_CHANGED',
           title: `【笔记IP属地变更】${displayName}：${prevNoteIp} → ${cleanNoteIp}`,
@@ -920,7 +961,13 @@ export async function processCollectResult(
           triggersBurst: true,
           isActivity: true,
           beforeSnapshot: { ipLocation: prevNoteIp, source: 'NOTE', noteTitle: mergedTitle },
-          afterSnapshot: { ipLocation: cleanNoteIp, source: 'NOTE', noteTitle: mergedTitle },
+          afterSnapshot: {
+            ipLocation: cleanNoteIp,
+            source: 'NOTE',
+            noteTitle: mergedTitle,
+            changeWindow: noteIpApprox.windowLabel,
+            midpointIso: noteIpApprox.midpointIso,
+          },
         });
       }
 
@@ -1044,6 +1091,10 @@ export async function processCollectResult(
             desc: mergedDesc,
             editedAtMs: nextLastEditedAtMs,
             editedTimeText: nextLastEditedTimeText,
+            changeWindow: formatApproximateTimeWindow(existing.lastSeenAt, runNow).windowLabel,
+            midpointIso: nextLastEditedAtMs
+              ? new Date(nextLastEditedAtMs).toISOString()
+              : editWindow.midpointIso,
           },
         });
       }
@@ -1053,6 +1104,7 @@ export async function processCollectResult(
         (existing.likedNum !== note.likedNum ||
           (note.detailLoaded && existing.collectedNum !== note.collectedNum))
       ) {
+        const likeApprox = formatApproximateTimeWindow(existing.lastSeenAt, runNow);
         const likeDiff = formatDiffDelta(
           existing.likedNum,
           note.likedNum,
@@ -1071,12 +1123,16 @@ export async function processCollectResult(
                   note.collectedRaw
                 )}`
               : ''
-          }`,
+          }（${likeApprox.windowLabel}）`,
           noteId: note.noteId,
           level: 'active',
           shouldPush: config.notifyOnLikeChange,
           triggersBurst: config.likeChangeTriggersBurst,
-          isActivity: config.likeChangeTriggersBurst,
+          isActivity: true,
+          afterSnapshot: {
+            changeWindow: likeApprox.windowLabel,
+            midpointIso: likeApprox.midpointIso,
+          },
         });
       }
 
@@ -1258,6 +1314,8 @@ export async function processCollectResult(
                 content: c.content,
                 commentTime: commentTimeStr,
                 noteSavedPublishTime: savedNotePubTime,
+                changeWindow: formatApproximateTimeWindow(parentNote.lastSeenAt, runNow).windowLabel,
+                midpointIso: new Date(estCommentMs).toISOString(),
               },
             });
           }
@@ -1354,6 +1412,10 @@ export async function processCollectResult(
                 commentTime: savedCommentTime,
                 estimatedDeleteWindow: delWindow.windowText,
               },
+              afterSnapshot: {
+                changeWindow: formatApproximateTimeWindow(oldC.lastSeenAt, runNow).windowLabel,
+                midpointIso: delWindow.midpointIso,
+              },
             });
           }
         }
@@ -1439,6 +1501,10 @@ export async function processCollectResult(
             lastSeenAt: oldNote.lastSeenAt,
             estimatedDeleteWindow: delWindow.windowText,
             localPhotoPaths: oldNote.localPhotoPaths,
+          },
+          afterSnapshot: {
+            changeWindow: formatApproximateTimeWindow(oldNote.lastSeenAt, runNow).windowLabel,
+            midpointIso: delWindow.midpointIso,
           },
         });
       } else if (collectResult.isFullCatalogScan) {

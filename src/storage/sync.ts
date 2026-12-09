@@ -36,8 +36,6 @@ const SYNCABLE_CONFIG_KEYS = [
   'nightModePushEnabled',
   'notifyOnLikeChange',
   'likeChangeTriggersBurst',
-  'nextDaySummaryTime',
-  'pushDailyReportToBark',
 ] as const;
 
 export type SyncableAppConfig = Pick<AppConfig, (typeof SYNCABLE_CONFIG_KEYS)[number]>;

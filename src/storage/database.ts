@@ -1317,8 +1317,8 @@ export class MonitorDatabase {
   }
 
   getProfileDayBounds(userId: string, dateKey: string): {
-    first: ProfileSnapshot | null;
-    last: ProfileSnapshot | null;
+    first: (ProfileSnapshot & { localAvatarPath: string | null }) | null;
+    last: (ProfileSnapshot & { localAvatarPath: string | null }) | null;
   } {
     const firstRow = this.db
       .prepare(
@@ -1331,7 +1331,9 @@ export class MonitorDatabase {
       )
       .get(userId, dateKey) as Record<string, unknown> | undefined;
 
-    const mapRow = (r?: Record<string, unknown>): ProfileSnapshot | null =>
+    const mapRow = (
+      r?: Record<string, unknown>
+    ): (ProfileSnapshot & { localAvatarPath: string | null }) | null =>
       r
         ? {
             userId: String(r.user_id),
@@ -1339,6 +1341,7 @@ export class MonitorDatabase {
             nickname: String(r.nickname),
             gender: String(r.gender || ''),
             avatar: String(r.avatar),
+            localAvatarPath: r.local_avatar_path ? String(r.local_avatar_path) : null,
             desc: normalizeProfileBio(r.desc),
             ipLocation: String(r.ip_location),
             followsRaw: String(r.follows_raw),
@@ -2229,16 +2232,6 @@ export class MonitorDatabase {
     }));
   }
 
-  markReconciliationReviewed(id: number, reviewNote: string): void {
-    this.db
-      .prepare(
-        `UPDATE time_reconciliations
-         SET status = 'REVIEWED_OK', review_note = ?, reviewed_at = ?
-         WHERE id = ?`
-      )
-      .run(reviewNote || '已人工确认无误', nowIso(), id);
-  }
-
   // ==================== Daily Reports & Patrol Runs ====================
   saveDailyReport(report: DailyAnalyticsReport): void {
     const userId = report.account?.userId || '';
@@ -2367,8 +2360,8 @@ export class MonitorDatabase {
     }
 
     for (const r of runGroup(
-      'SELECT date_key, COUNT(*) AS cnt FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND is_activity = 1 GROUP BY date_key',
-      'SELECT date_key, COUNT(*) AS cnt FROM events WHERE date_key >= ? AND date_key <= ? AND is_activity = 1 GROUP BY date_key'
+      "SELECT date_key, COUNT(*) AS cnt FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND (is_activity = 1 OR event_type IN ('FOLLOWS_CHANGED', 'FANS_CHANGED', 'INTERACTION_CHANGED', 'NOTE_LIKE_CHANGED')) GROUP BY date_key",
+      "SELECT date_key, COUNT(*) AS cnt FROM events WHERE date_key >= ? AND date_key <= ? AND (is_activity = 1 OR event_type IN ('FOLLOWS_CHANGED', 'FANS_CHANGED', 'INTERACTION_CHANGED', 'NOTE_LIKE_CHANGED')) GROUP BY date_key"
     )) {
       ensure(String(r.date_key)).activityEvents = Number(r.cnt || 0);
     }

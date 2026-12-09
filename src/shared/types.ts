@@ -43,15 +43,8 @@ export interface AppConfig {
   notifyOnLikeChange: boolean;
   /** 点赞/收藏变动是否触发 5 分钟高频巡视 */
   likeChangeTriggersBurst: boolean;
-  /**
-   * 次日0点自动复核前一天具体时间并生成昨日汇总报告的时刻（HH:mm，默认 "00:02"）
-   * 跨过 0 点后小红书会将前一天内容刷新为具体「昨天 HH:mm」时间，此时抓取并与当天记录时间对照最佳
-   */
-  nextDaySummaryTime: string;
   /** 当天本地记录捕获时间与小红书实际发布时间相差超过多少分钟时，标记为「需人工复查」，默认 40 分钟 */
   timeDiffReviewThresholdMinutes: number;
-  /** 每天 00:02 生成昨日复盘后是否自动推送（仅在有动静时推送，无动静不推送；关闭推送后仍照常生成并存入本地库） */
-  pushDailyReportToBark: boolean;
   /** 本地 Web 控制台端口，默认 3000 */
   port: number;
   /** 云端/公网外部访问地址（可选，如 http://服务器IP:3000 或 https://xhs.example.com，留空默认 localhost） */
@@ -428,6 +421,10 @@ export interface StoredCommentRow {
 
 export interface DailyActivityTimelineItem {
   createdAt: string;
+  /** 归属的小时区间（0-23），与 24 小时活动分布图一一对应 */
+  activityHour: number;
+  /** 大概变化时间区间（如「约 04:05~04:20」或「04:15」） */
+  timeWindowText: string;
   eventType: EventType;
   title: string;
   body: string;
@@ -445,20 +442,37 @@ export interface DailyAnalyticsReport {
     userId: string;
     nickname: string;
     redId: string;
+    avatarStart?: string;
+    avatarEnd?: string;
+    avatarChanged?: boolean;
+    avatarChangeWindow?: string;
+    nicknameStart?: string;
+    nicknameEnd?: string;
+    nicknameChangeWindow?: string;
+    genderStart?: string;
+    genderEnd?: string;
+    genderChangeWindow?: string;
+    bioStart?: string;
+    bioEnd?: string;
+    bioChangeWindow?: string;
     followsStart: number;
     followsEnd: number;
     followsNet: number;
     followsChangeEvents: number;
+    followsChangeWindow?: string;
     fansStart: number;
     fansEnd: number;
     fansNet: number;
     fansChangeEvents: number;
+    fansChangeWindow?: string;
     interactionStart: number;
     interactionEnd: number;
     interactionNet: number;
+    interactionChangeWindow?: string;
     ipLocationStart?: string;
     ipLocationEnd?: string;
     ipChangeEvents?: number;
+    ipChangeWindow?: string;
   };
   counts: {
     patrolRuns: number;
@@ -529,8 +543,6 @@ export interface MultiDayProfileAnalytics {
   daysMonitored: number;
   activeDays: number;
   quietDays: number;
-  hourlyActivity: number[];
-  peakHoursText: string;
   accountSummary: {
     followsNet: number;
     fansNet: number;
@@ -601,8 +613,6 @@ export interface RuntimeStatus {
   nextFullScanAt: string | null;
   nextRunDelayMs: number | null;
   serverNow: string;
-  nextMidnightSummaryTime: string;
-  lastReconciledDate: string | null;
   lastError: string | null;
   totalRuns: number;
   lastChangesCount: number;

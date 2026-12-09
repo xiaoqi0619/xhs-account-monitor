@@ -15,10 +15,7 @@ import {
   refreshAllReviewAnalyticsSnapshots,
 } from '../src/engine/analytics.ts';
 import { processCollectResult } from '../src/engine/diff-engine.ts';
-import {
-  formatDailyReviewPushPayload,
-  runMidnightReconcileAndDailySummary,
-} from '../src/engine/reconciler.ts';
+import { runMidnightReconcileAndDailySummary } from '../src/engine/reconciler.ts';
 import {
   MonitorScheduler,
   shouldSuppressMonitorPushInNightMode,
@@ -54,7 +51,6 @@ async function runSelfTest(): Promise<void> {
     barkKey: '',
     qqMailUser: '',
     qqMailAuthCode: '',
-    pushDailyReportToBark: false,
     timeDiffReviewThresholdMinutes: 40,
   };
 
@@ -564,9 +560,11 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_burstExtraRecentNotes') &&
         htmlBody.includes('cfg_nightModeEnabled') &&
         htmlBody.includes('cfg_nightModePushEnabled') &&
-        htmlBody.includes('cfg_pushDailyReportToBark') &&
         htmlBody.includes('dailySummaryDrawer') &&
-        htmlBody.includes('dailyDigestBox') &&
+        htmlBody.includes('dailyProfileCard') &&
+        htmlBody.includes('dailyHourlyBars') &&
+        htmlBody.includes('selectDailyHour') &&
+        htmlBody.includes('dailyActivityTimeline') &&
         htmlBody.includes('reviewCalendarGrid') &&
         htmlBody.includes('profileSavedMetaPill') &&
         htmlBody.includes('profileTopCommentersTbody') &&
@@ -591,11 +589,26 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('logoutBtn') &&
         htmlBody.includes('testQqMail') &&
         htmlBody.includes('floatingTip'),
-      '设置页与控制台应开放三态分层区间、每日汇总侧滑日历、持久化复盘分析、QQ 邮箱通知、云端扫码/Cookie 同步与防遮挡悬浮提示层'
+      '设置页与控制台应开放三态分层区间、新版每日汇总（资料箭头变化+可点击24h活动分布图）、持久化复盘分析、QQ 邮箱通知与云端同步'
     );
     assert.ok(
       !htmlBody.includes('review-sub-daily') && !htmlBody.includes('review-sub-profile') && !htmlBody.includes('多日画像'),
       '复盘分析页应已移除每日复盘子标签并将多日画像直接命名为复盘分析'
+    );
+    assert.ok(
+      htmlBody.includes('<span>数据变化</span>') &&
+        !htmlBody.includes('dailyDigestBox') &&
+        !htmlBody.includes('reconcileDetails') &&
+        !htmlBody.includes('recalcOnlineBtn') &&
+        !htmlBody.includes('profileHourlyBars') &&
+        !htmlBody.includes('profileAnalyticsKpis') &&
+        !htmlBody.includes('midnightMetaPill') &&
+        !htmlBody.includes('足迹与资料轨迹') &&
+        !htmlBody.includes('作息规律') &&
+        !htmlBody.includes('00:02') &&
+        !htmlBody.includes('cfg_nextDaySummaryTime') &&
+        !htmlBody.includes('cfg_pushDailyReportToBark'),
+      '每日汇总、复盘分析与设置页应已彻底整合数据变化面板并移除核对时间、文字总结、作息规律、00:02 标识与相关配置项'
     );
     assert.ok(!htmlBody.includes('cfg_qqMailTo'), '设置页应已完全移除收件邮箱选项');
     assert.ok(
@@ -615,7 +628,6 @@ async function runSelfTest(): Promise<void> {
       '已移除手动推送复盘按钮与冗余的无动静二级开关'
     );
     assert.equal(DEFAULT_CONFIG.nightModePushEnabled, true, '夜间模式消息推送应默认开启');
-    assert.equal(DEFAULT_CONFIG.pushDailyReportToBark, true, '每日复盘推送应默认开启');
     assert.equal(DEFAULT_CONFIG.fetchCommentUserRedId, true, '新评论者查小红书号应保持默认开启');
     assert.equal(DEFAULT_CONFIG.timeDiffReviewThresholdMinutes, 40, '时间提醒阈值应保持默认 40 分钟');
     assert.ok(!htmlBody.includes('cfg_maxNotesInspectPerRun'), '设置页应已删除单次监控笔记篇数限制');
@@ -888,9 +900,9 @@ async function runSelfTest(): Promise<void> {
     assert.equal(compEmptyB.records.length, 0, '新账号变动对比列表应为空');
 
     const rRepEmptyB = await app.request('/api/daily-report?date=2099-05-01');
-    const repEmptyB = (await rRepEmptyB.json()) as { report: unknown; reconciliations: unknown[] };
+    const repEmptyB = (await rRepEmptyB.json()) as { report: unknown; hasActivity: boolean };
     assert.equal(repEmptyB.report, null, '新账号不应继承旧账号的每日汇总报告');
-    assert.equal(repEmptyB.reconciliations.length, 0, '新账号不应继承旧账号的时间核对项');
+    assert.equal(repEmptyB.hasActivity, false, '新账号不应继承旧账号的每日动静状态');
 
     // 7.3 新账号 test_uid_002 完成首次备份（1 篇笔记、0 条评论）-> 统计与列表严格为 1 篇笔记 0 评论，建档文案不带旧账号评论数
     const userBBaselineIso = new Date(2099, 4, 2, 10, 0, 0).toISOString();
@@ -1662,51 +1674,34 @@ async function runSelfTest(): Promise<void> {
     assert.equal(day2Cell.isMonitored, true, '2099-05-02 必须识别为已监控日');
     assert.equal(futureCell.inFuture, true, '未来日期必须标记 inFuture');
 
-    // 11.2 每日复盘推送规则（有动静且开启才推送；无动静绝不推送；关闭推送仍照常入库）+ 夜间模式消息推送开关
-    const activePushMsg = formatDailyReviewPushPayload(report, testConfig);
-    assert.ok(activePushMsg.title.includes('有动静'), '有动静复盘推送标题应标明「有动静」');
-    const quietPushMsg = formatDailyReviewPushPayload(quietDayRes.report, testConfig);
-    assert.ok(quietPushMsg.title.includes('无动静'), '无动静复盘推送标题应标明「无动静」');
+    // 11.2 每日汇总资料变化箭头字段 + 大概变化时间区间与 24h 活动分布图严格一一对应（且绝不再发每日汇总推送）
+    assert.equal(report.account.nicknameStart, '测试监控博主', '每日汇总应保留原名字用于箭头对比');
+    assert.equal(report.account.nicknameEnd, '测试博主改名版', '每日汇总应展示更新后名字');
+    assert.ok(report.account.nicknameChangeWindow?.includes('约 '), '改名变化应标注大概时间区间');
+    assert.equal(report.account.avatarChanged, true, '换头像应标记 avatarChanged=true');
+    assert.ok(report.account.avatarStart && report.account.avatarEnd && report.account.avatarStart !== report.account.avatarEnd, '换头像应同时返回新旧头像用于箭头对比');
+    assert.equal(report.account.ipLocationStart, '上海');
+    assert.equal(report.account.ipLocationEnd, '广东');
+    assert.ok(report.account.ipChangeWindow?.includes('约 '), 'IP 变化应标注大概时间区间');
+    assert.equal(report.account.followsNet, 0, '未变动的关注数净变化应为 0');
+    assert.equal(report.account.fansNet, 5, '粉丝数变动应准确记录净变化 +5');
+    assert.ok(report.account.fansChangeWindow?.includes('约 '), '粉丝变化应标注大概时间区间');
+    assert.ok(Array.isArray(report.activityTimeline) && report.activityTimeline.length > 0, '有动静日必须产出带时间区间的活动明细');
+    assert.ok(
+      report.activityTimeline!.every((ev) => typeof ev.activityHour === 'number' && ev.activityHour >= 0 && ev.activityHour <= 23 && Boolean(ev.timeWindowText)),
+      '每条动态必须带 activityHour 与大概变化时间区间 timeWindowText'
+    );
+    const sumHourly = report.hourlyActivity.reduce((a, b) => a + b, 0);
+    assert.equal(sumHourly, report.activityTimeline!.length, '24 小时活动分布图总计必须与区间动态明细条数严格一致');
+    assert.equal(quietDayRes.report.account.nicknameEnd, '测试博主改名版', '无动静日也应默认展示当前账号资料');
+    assert.equal(quietDayRes.report.account.followsNet, 0, '无动静日净变化应为 0（不画箭头）');
 
-    // 无动静日即使开启每日复盘推送，也绝不推送（shouldPush 必须为 false），但必须照常存入本地库
-    const quietAutoPushCheck = runMidnightReconcileAndDailySummary(
-      db,
-      { ...testConfig, pushDailyReportToBark: true },
-      '2099-05-02',
-      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-03T00:02:00.000Z', emitPushEvent: true }
-    );
-    assert.equal(quietAutoPushCheck.report.hasActivity, false);
-    assert.equal(
-      quietAutoPushCheck.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
-      false,
-      '无动静日即使开启每日复盘推送也绝不能推送'
-    );
-    assert.ok(db.getDailyReport('2099-05-02', 'test_uid_001'), '无动静日复盘必须照常存入本地库');
-
-    // 有动静日：开启推送 -> shouldPush=true；关闭推送 -> shouldPush=false 但照常存入本地库
-    const activeAutoPushOn = runMidnightReconcileAndDailySummary(
-      db,
-      { ...testConfig, pushDailyReportToBark: true },
-      '2099-05-01',
-      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-02T00:02:00.000Z', emitPushEvent: true }
-    );
-    assert.equal(
-      activeAutoPushOn.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
-      true,
-      '有动静且开启每日复盘推送时应标记为推送'
-    );
-    const activeAutoPushOff = runMidnightReconcileAndDailySummary(
-      db,
-      { ...testConfig, pushDailyReportToBark: false },
-      '2099-05-01',
-      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-02T00:02:00.000Z', emitPushEvent: true }
-    );
-    assert.equal(
-      activeAutoPushOff.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
-      false,
-      '关闭每日复盘推送时不应推送'
-    );
-    assert.ok(db.getDailyReport('2099-05-01', 'test_uid_001'), '关闭推送后有动静的复盘仍必须存入本地库');
+    // 确认每日汇总已不再产生任何 DAILY_REPORT 推送事件
+    const noPushRecalc = runMidnightReconcileAndDailySummary(db, testConfig, '2099-05-01', {
+      isNextDayVerified: true,
+      overrideCheckNowIso: '2099-05-02T00:02:00.000Z',
+    });
+    assert.equal(noPushRecalc.events.length, 0, '每日汇总静默更新不应再生成任何每日推送事件');
 
     // 夜间模式消息推送开关校验
     const nightDt = new Date(2099, 5, 1, 2, 30, 0);

@@ -172,9 +172,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   randomJitterSeconds: 20,
   notifyOnLikeChange: true,
   likeChangeTriggersBurst: true,
-  nextDaySummaryTime: '00:02',
   timeDiffReviewThresholdMinutes: 40,
-  pushDailyReportToBark: true,
   port: 3000,
   publicBaseUrl: '',
   cloudSyncUrl: '',
@@ -223,12 +221,49 @@ export function normalizeBarkInput(
   };
 }
 
-function normalizeTimeHHMM(val: string | undefined, fallback = '00:02'): string {
-  const m = String(val || '').trim().match(/^(\d{1,2}):(\d{1,2})$/);
-  if (!m) return fallback;
-  const hh = Math.min(23, Math.max(0, Number(m[1])));
-  const mm = Math.min(59, Math.max(0, Number(m[2])));
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+/**
+ * 生成简洁的大概变化时间区间文本（如「约 04:05~04:20」）与中位时刻（用于归入 24 小时活动分布图）
+ */
+export function formatApproximateTimeWindow(
+  prevIso: string | null | undefined,
+  curIso: string
+): { windowShort: string; windowLabel: string; midpointIso: string; activityHour: number } {
+  const curDt = new Date(curIso);
+  const curValid = !Number.isNaN(curDt.getTime());
+  const curMs = curValid ? curDt.getTime() : Date.now();
+  const fmtHM = (d: Date) =>
+    `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+  if (prevIso) {
+    const prevDt = new Date(prevIso);
+    if (!Number.isNaN(prevDt.getTime()) && prevDt.getTime() <= curMs) {
+      const spanMs = curMs - prevDt.getTime();
+      const midMs = Math.round((prevDt.getTime() + curMs) / 2);
+      const midDt = new Date(midMs);
+      const sameDay = getLocalDateKey(prevDt) === getLocalDateKey(curDt);
+      // 跨天或超过 12 小时未巡检时，直接标注当前捕获区间以防落入错误日期
+      if (spanMs <= 12 * 3600_000) {
+        const startStr = sameDay ? fmtHM(prevDt) : `${getLocalDateKey(prevDt).slice(5)} ${fmtHM(prevDt)}`;
+        const endStr = fmtHM(curDt);
+        const windowShort = startStr === endStr ? endStr : `${startStr}~${endStr}`;
+        const hourDt = getLocalDateKey(midDt) === getLocalDateKey(curDt) ? midDt : curDt;
+        return {
+          windowShort,
+          windowLabel: `约 ${windowShort}`,
+          midpointIso: midDt.toISOString(),
+          activityHour: hourDt.getHours(),
+        };
+      }
+    }
+  }
+
+  const fallbackHM = fmtHM(curValid ? curDt : new Date(curMs));
+  return {
+    windowShort: fallbackHM,
+    windowLabel: `约 ${fallbackHM}`,
+    midpointIso: new Date(curMs).toISOString(),
+    activityHour: (curValid ? curDt : new Date(curMs)).getHours(),
+  };
 }
 
 export function normalizeQqMailAddress(raw: string | undefined): string {
@@ -292,7 +327,6 @@ export function loadConfig(): AppConfig {
     const merged: AppConfig = {
       ...DEFAULT_CONFIG,
       ...cleanRaw,
-      nextDaySummaryTime: normalizeTimeHHMM(cleanRaw.nextDaySummaryTime, '00:02'),
     };
     merged.lightCheckMinMinutes = Math.max(1, Number(merged.lightCheckMinMinutes) || 15);
     merged.lightCheckMaxMinutes = Math.max(
@@ -319,8 +353,6 @@ export function loadConfig(): AppConfig {
     merged.nightModeEnabled = raw.nightModeEnabled !== undefined ? Boolean(raw.nightModeEnabled) : true;
     merged.nightModePushEnabled =
       raw.nightModePushEnabled !== undefined ? Boolean(raw.nightModePushEnabled) : true;
-    merged.pushDailyReportToBark =
-      raw.pushDailyReportToBark !== undefined ? Boolean(raw.pushDailyReportToBark) : true;
     merged.fetchCommentUserRedId = true;
     merged.qqMailUser = normalizeQqMailAddress(merged.qqMailUser);
     merged.qqMailAuthCode = normalizeQqMailAuthCode(merged.qqMailAuthCode);
@@ -370,7 +402,6 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
   next.burstExtraRecentNotes = normalizeBurstExtraConfigValue(next.burstExtraRecentNotes);
   next.nightModeEnabled = next.nightModeEnabled !== false;
   next.nightModePushEnabled = next.nightModePushEnabled !== false;
-  next.pushDailyReportToBark = next.pushDailyReportToBark !== false;
   next.fetchCommentUserRedId = true;
   next.qqMailUser = normalizeQqMailAddress(next.qqMailUser);
   next.qqMailAuthCode = normalizeQqMailAuthCode(next.qqMailAuthCode);
@@ -382,7 +413,6 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
     5,
     Number(next.timeDiffReviewThresholdMinutes) || 40
   );
-  next.nextDaySummaryTime = normalizeTimeHHMM(next.nextDaySummaryTime, '00:02');
   next.publicBaseUrl = normalizePublicBaseUrl(next.publicBaseUrl);
   next.cloudSyncUrl = normalizePublicBaseUrl(next.cloudSyncUrl);
   next.cloudSyncPassword = String(next.cloudSyncPassword || '').trim();

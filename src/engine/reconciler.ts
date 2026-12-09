@@ -20,68 +20,87 @@ import {
   truncateText,
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
-import { appendEventLogFile, writeDailyReportFiles } from '../storage/file-store.ts';
-import { hasDailyReportActivity } from './analytics.ts';
+import { writeDailyReportFiles } from '../storage/file-store.ts';
 import { formatStoredNotePublishTime } from './diff-engine.ts';
 
-export function formatDailyReviewPushPayload(
-  report: DailyAnalyticsReport,
-  config?: Pick<AppConfig, 'targetRemark'>
-): { title: string; body: string } {
-  const hasActivity = hasDailyReportActivity(report);
-  const displayName = config?.targetRemark || report.account.nickname || '监控目标';
-  const c = report.counts;
-  const a = report.account;
+function isDailyActivityEvent(ev: MonitorEvent): boolean {
+  if (
+    ev.eventType === 'BASELINE_READY' ||
+    ev.eventType === 'DAILY_REPORT' ||
+    ev.eventType === 'TIME_REVIEW_ALERT' ||
+    ev.eventType === 'SYSTEM_ALERT'
+  ) {
+    return false;
+  }
+  return (
+    ev.isActivity ||
+    ev.eventType === 'FOLLOWS_CHANGED' ||
+    ev.eventType === 'FANS_CHANGED' ||
+    ev.eventType === 'INTERACTION_CHANGED' ||
+    ev.eventType === 'NOTE_LIKE_CHANGED'
+  );
+}
 
-  if (!hasActivity) {
-    const ipText = a.ipLocationEnd || a.ipLocationStart || '未显示';
+function resolveEventTimeWindowAndHour(
+  ev: MonitorEvent,
+  targetDateKey: string
+): { timeWindowText: string; activityHour: number } {
+  const createdDt = new Date(ev.createdAt);
+  const createdValid = !Number.isNaN(createdDt.getTime());
+  const fallbackHour = createdValid ? createdDt.getHours() : 0;
+  const fallbackHM = createdValid
+    ? `${String(createdDt.getHours()).padStart(2, '0')}:${String(createdDt.getMinutes()).padStart(2, '0')}`
+    : '--:--';
+
+  const afterObj =
+    ev.afterSnapshot && typeof ev.afterSnapshot === 'object'
+      ? (ev.afterSnapshot as Record<string, unknown>)
+      : null;
+
+  let activityHour = fallbackHour;
+  if (afterObj && typeof afterObj.midpointIso === 'string' && afterObj.midpointIso) {
+    const midDt = new Date(afterObj.midpointIso);
+    if (!Number.isNaN(midDt.getTime()) && getLocalDateKey(midDt) === targetDateKey) {
+      activityHour = midDt.getHours();
+    }
+  }
+
+  if (afterObj && typeof afterObj.changeWindow === 'string' && afterObj.changeWindow.trim()) {
     return {
-      title: `【每日汇总】${report.dateKey} · ${displayName}（无动静）`,
-      body: [
-        `全天无新动态（自动检查 ${c.patrolRuns} 次）`,
-        `账号快照：关注 ${a.followsEnd} / 粉丝 ${a.fansEnd} / 赞藏 ${a.interactionEnd}；IP：${ipText}`,
-      ].join('\n'),
+      timeWindowText: afterObj.changeWindow.trim(),
+      activityHour,
     };
   }
 
-  const highlights: string[] = [];
-  if (c.newNotes > 0) highlights.push(`新发 ${c.newNotes} 篇`);
-  if (c.updatedNotes > 0) highlights.push(`编辑 ${c.updatedNotes} 篇`);
-  if (c.deletedNotes > 0) highlights.push(`删帖 ${c.deletedNotes} 篇`);
-  if (c.newComments > 0) highlights.push(`新评 ${c.newComments} 条`);
-  if (c.deletedComments > 0) highlights.push(`删评 ${c.deletedComments} 条`);
-  if ((c.ipChanges || 0) > 0) highlights.push(`IP变更 ${c.ipChanges} 次`);
-  if ((c.profileFieldChanges || 0) > 0) highlights.push(`资料变更 ${c.profileFieldChanges} 次`);
-  if (c.likeChangeEvents > 0 && highlights.length === 0) {
-    highlights.push(`点赞变动 ${c.likeChangeEvents} 次`);
-  }
-
-  const ipSummary =
-    (c.ipChanges || 0) > 0
-      ? `${a.ipLocationStart || '未知'} → ${a.ipLocationEnd || '未知'}`
-      : a.ipLocationEnd || a.ipLocationStart || '未显示';
-
-  const lines: string[] = [];
-  lines.push(
-    highlights.length > 0
-      ? `动态：${highlights.join('、')}`
-      : `动态：共捕获 ${c.totalActivityEvents} 项账号变动`
-  );
-  lines.push(
-    `账号：关注 ${formatSignedInt(a.followsNet)} / 粉丝 ${formatSignedInt(
-      a.fansNet
-    )} / 赞藏 ${formatSignedInt(a.interactionNet)}；IP：${ipSummary}`
-  );
-  if (report.peakHoursText && !report.peakHoursText.includes('平稳')) {
-    lines.push(`活跃高峰：${report.peakHoursText}`);
-  }
-  if (c.timeCheckNeedsReview > 0) {
-    lines.push(`时间核对：${c.timeCheckNeedsReview} 项偏差较大待查看`);
+  // 兼容历史已入库事件：从文案中提取「HH:mm(:ss) ~ HH:mm(:ss)」区间
+  const body = String(ev.body || '');
+  const rangeMatch = body.match(/(\d{2}:\d{2})(?::\d{2})?\s*~\s*(\d{2}:\d{2})(?::\d{2})?/);
+  if (rangeMatch) {
+    const [, startHM, endHM] = rangeMatch;
+    const [sh, sm] = startHM.split(':').map(Number);
+    const [eh, em] = endHM.split(':').map(Number);
+    if (
+      Number.isFinite(sh) &&
+      Number.isFinite(sm) &&
+      Number.isFinite(eh) &&
+      Number.isFinite(em)
+    ) {
+      const startMins = sh * 60 + sm;
+      const endMins = eh * 60 + em;
+      if (endMins >= startMins) {
+        const midMins = Math.round((startMins + endMins) / 2);
+        activityHour = Math.min(23, Math.max(0, Math.floor(midMins / 60)));
+      }
+    }
+    return {
+      timeWindowText: startHM === endHM ? `约 ${endHM}` : `约 ${startHM}~${endHM}`,
+      activityHour,
+    };
   }
 
   return {
-    title: `【每日汇总】${report.dateKey} · ${displayName}（有动静）`,
-    body: lines.join('\n'),
+    timeWindowText: `约 ${fallbackHM}`,
+    activityHour,
   };
 }
 
@@ -251,11 +270,38 @@ export function runMidnightReconcileAndDailySummary(
   let profileFieldChangeEvents = 0;
   let totalActivityEvents = 0;
 
+  const activityTimelineRaw: DailyActivityTimelineItem[] = [];
+  const fieldWindows: Record<string, string[]> = {
+    AVATAR_CHANGED: [],
+    NICKNAME_CHANGED: [],
+    GENDER_CHANGED: [],
+    BIO_CHANGED: [],
+    IP_CHANGED: [],
+    FOLLOWS_CHANGED: [],
+    FANS_CHANGED: [],
+    INTERACTION_CHANGED: [],
+  };
+
   for (const ev of dayEvents) {
-    if (ev.isActivity) {
+    const resolvedTime = resolveEventTimeWindowAndHour(ev, targetDateKey);
+    if (isDailyActivityEvent(ev)) {
       totalActivityEvents++;
-      const h = new Date(ev.createdAt).getHours();
-      if (h >= 0 && h < 24) hourlyActivity[h]++;
+      if (resolvedTime.activityHour >= 0 && resolvedTime.activityHour < 24) {
+        hourlyActivity[resolvedTime.activityHour]++;
+      }
+      activityTimelineRaw.push({
+        createdAt: ev.createdAt,
+        activityHour: resolvedTime.activityHour,
+        timeWindowText: resolvedTime.timeWindowText,
+        eventType: ev.eventType,
+        title: ev.title,
+        body: ev.body,
+        noteId: ev.noteId || null,
+        level: ev.level,
+      });
+    }
+    if (fieldWindows[ev.eventType]) {
+      fieldWindows[ev.eventType].push(resolvedTime.timeWindowText);
     }
     switch (ev.eventType) {
       case 'FOLLOWS_CHANGED':
@@ -355,6 +401,12 @@ export function runMidnightReconcileAndDailySummary(
     .slice(0, 15)
     .map(({ score: _score, ...rest }) => rest);
 
+  const formatFieldWindowLabel = (wins: string[]): string => {
+    if (wins.length === 0) return '';
+    const last = wins[wins.length - 1];
+    return wins.length > 1 ? `${last}（共 ${wins.length} 次）` : last;
+  };
+
   const followsStart = pStart?.followsNum ?? 0;
   const followsEnd = pEnd?.followsNum ?? 0;
   const fansStart = pStart?.fansNum ?? 0;
@@ -363,6 +415,17 @@ export function runMidnightReconcileAndDailySummary(
   const interEnd = pEnd?.interactionNum ?? 0;
   const ipStart = pStart?.ipLocation || '';
   const ipEnd = pEnd?.ipLocation || '';
+  const avatarStart = pStart?.localAvatarPath || pStart?.avatar || '';
+  const avatarEnd = pEnd?.localAvatarPath || pEnd?.avatar || '';
+  const avatarChanged =
+    fieldWindows.AVATAR_CHANGED.length > 0 ||
+    Boolean(avatarStart && avatarEnd && avatarStart !== avatarEnd);
+  const nicknameStart = pStart?.nickname || '';
+  const nicknameEnd = pEnd?.nickname || latestProfile?.nickname || '';
+  const genderStart = pStart?.gender || '';
+  const genderEnd = pEnd?.gender || '';
+  const bioStart = pStart?.desc || '';
+  const bioEnd = pEnd?.desc || '';
 
   const patrolRunsCount = db.countPatrolRunsForDate(targetDateKey, userId || undefined);
   const insights: string[] = [
@@ -382,26 +445,8 @@ export function runMidnightReconcileAndDailySummary(
       likeChangeEvents > 0 ? `、赞藏异动 ${likeChangeEvents} 次` : ''
     }。`,
   ];
-  if (allReconciliations.length > 0) {
-    insights.push(
-      `发布时间核对：共核验 ${allReconciliations.length} 条新增记录，其中 ${matchedCount} 条正常${
-        needsReviewCount > 0 ? `，${needsReviewCount} 条偏差较大待确认` : ''
-      }。`
-    );
-  }
 
-  const activityTimeline: DailyActivityTimelineItem[] = dayEvents
-    .filter((ev) => ev.isActivity)
-    .slice(-80)
-    .reverse()
-    .map((ev) => ({
-      createdAt: ev.createdAt,
-      eventType: ev.eventType,
-      title: ev.title,
-      body: ev.body,
-      noteId: ev.noteId || null,
-      level: ev.level,
-    }));
+  const activityTimeline: DailyActivityTimelineItem[] = activityTimelineRaw.slice(-120).reverse();
 
   const hasActivity =
     totalActivityEvents > 0 ||
@@ -413,6 +458,10 @@ export function runMidnightReconcileAndDailySummary(
     likeChangeEvents > 0 ||
     ipChangesTotal > 0 ||
     profileFieldChangesTotal > 0 ||
+    avatarChanged ||
+    nicknameStart !== nicknameEnd ||
+    genderStart !== genderEnd ||
+    bioStart !== bioEnd ||
     followsEnd - followsStart !== 0 ||
     fansEnd - fansStart !== 0 ||
     interEnd - interStart !== 0 ||
@@ -425,22 +474,39 @@ export function runMidnightReconcileAndDailySummary(
     hasActivity,
     account: {
       userId: userId || latestProfile?.userId || '',
-      nickname: latestProfile?.nickname || '未知账号',
-      redId: latestProfile?.redId || '',
+      nickname: nicknameEnd || '未知账号',
+      redId: pEnd?.redId || latestProfile?.redId || '',
+      avatarStart,
+      avatarEnd,
+      avatarChanged,
+      avatarChangeWindow: formatFieldWindowLabel(fieldWindows.AVATAR_CHANGED),
+      nicknameStart,
+      nicknameEnd,
+      nicknameChangeWindow: formatFieldWindowLabel(fieldWindows.NICKNAME_CHANGED),
+      genderStart,
+      genderEnd,
+      genderChangeWindow: formatFieldWindowLabel(fieldWindows.GENDER_CHANGED),
+      bioStart,
+      bioEnd,
+      bioChangeWindow: formatFieldWindowLabel(fieldWindows.BIO_CHANGED),
       followsStart,
       followsEnd,
       followsNet: followsEnd - followsStart,
       followsChangeEvents,
+      followsChangeWindow: formatFieldWindowLabel(fieldWindows.FOLLOWS_CHANGED),
       fansStart,
       fansEnd,
       fansNet: fansEnd - fansStart,
       fansChangeEvents,
+      fansChangeWindow: formatFieldWindowLabel(fieldWindows.FANS_CHANGED),
       interactionStart: interStart,
       interactionEnd: interEnd,
       interactionNet: interEnd - interStart,
+      interactionChangeWindow: formatFieldWindowLabel(fieldWindows.INTERACTION_CHANGED),
       ipLocationStart: ipStart,
       ipLocationEnd: ipEnd,
       ipChangeEvents: ipChangesTotal,
+      ipChangeWindow: formatFieldWindowLabel(fieldWindows.IP_CHANGED),
     },
     counts: {
       patrolRuns: patrolRunsCount,
@@ -464,12 +530,11 @@ export function runMidnightReconcileAndDailySummary(
     comparisonRecords: dayComparisons,
     noteLeaderboard,
     activityTimeline,
-    summaryText: '',
+    summaryText: hasActivity
+      ? `共 ${totalActivityEvents} 起动态 · 关注 ${formatSignedInt(followsEnd - followsStart)} / 粉丝 ${formatSignedInt(fansEnd - fansStart)} / 赞藏 ${formatSignedInt(interEnd - interStart)}`
+      : '当日无动静',
     markdownReportPath: '',
   };
-
-  const pushPayload = formatDailyReviewPushPayload(reportDraft, config);
-  reportDraft.summaryText = pushPayload.body.replace(/\n/g, '；');
 
   const mdContent = renderMarkdownReport(reportDraft);
   const mdPath = writeDailyReportFiles(targetDateKey, reportDraft, mdContent);
@@ -481,42 +546,7 @@ export function runMidnightReconcileAndDailySummary(
     db.setMeta('last_reconciled_date', targetDateKey);
   }
 
-  const emittedEvents: MonitorEvent[] = [];
-  if (opts?.emitPushEvent !== false) {
-    // 铁律：无动静（「无」）永远不推送；仅在开启每日复盘推送且当日有动静时才发送推送（关闭推送仍照常入库）
-    const shouldPushDaily = Boolean(config.pushDailyReportToBark) && hasActivity;
-    const reportEv = db.insertEvent({
-      userId,
-      eventType: 'DAILY_REPORT',
-      title: pushPayload.title,
-      body: pushPayload.body,
-      level: 'timeSensitive',
-      shouldPush: shouldPushDaily,
-      triggersBurst: false,
-      isActivity: false,
-      createdAt: checkedAt,
-    });
-    appendEventLogFile(getLocalDateKey(checkedAt), reportEv as unknown as Record<string, unknown>);
-    emittedEvents.push(reportEv);
-
-    if (needsReviewCount > 0) {
-      const alertEv = db.insertEvent({
-        userId,
-        eventType: 'TIME_REVIEW_ALERT',
-        title: `【时间对照偏差提醒】${targetDateKey} 有 ${needsReviewCount} 项需关注`,
-        body: `次日0点复核「昨天 HH:mm」具体时间时，发现 ${needsReviewCount} 条内容的实际时间与当天本地记录时间相差超过阈值或存在二次编辑，请在控制台查看对照表。`,
-        level: 'timeSensitive',
-        shouldPush: config.pushDailyReportToBark,
-        triggersBurst: false,
-        isActivity: false,
-        createdAt: checkedAt,
-      });
-      appendEventLogFile(getLocalDateKey(checkedAt), alertEv as unknown as Record<string, unknown>);
-      emittedEvents.push(alertEv);
-    }
-  }
-
-  return { report: reportDraft, events: emittedEvents };
+  return { report: reportDraft, events: [] };
 }
 
 function reconcileNoteItem(

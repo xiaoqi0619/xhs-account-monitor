@@ -332,78 +332,41 @@ export function createWebApp(
 
     let report = activeUserId ? db.getDailyReport(dateKey, activeUserId) : null;
     if (activeUserId && dateKey <= todayKey) {
+      const needsSchemaUpgrade = Boolean(
+        report &&
+          (report.account.avatarEnd === undefined ||
+            (Array.isArray(report.activityTimeline) &&
+              report.activityTimeline.some(
+                (item) =>
+                  typeof item.activityHour !== 'number' || typeof item.timeWindowText !== 'string'
+              )))
+      );
       const shouldAutoBuild =
         dateKey === todayKey ||
+        needsSchemaUpgrade ||
         (!report &&
           (db.countPatrolRunsForDate(dateKey, activeUserId) > 0 ||
             db.getEventsForDate(dateKey, activeUserId).length > 0 ||
             Boolean(db.getProfileDayBounds(activeUserId, dateKey).first)));
       if (shouldAutoBuild) {
         const computed = runMidnightReconcileAndDailySummary(db, scheduler.getConfig(), dateKey, {
-          isNextDayVerified: false,
+          isNextDayVerified: Boolean(report?.isNextDayVerified),
           emitPushEvent: false,
         });
         report = computed.report;
       }
     }
 
-    if (report && (!report.activityTimeline || report.hasActivity === undefined)) {
-      const dayEvents = activeUserId ? db.getEventsForDate(dateKey, activeUserId) : [];
-      report = {
-        ...report,
-        hasActivity: hasDailyReportActivity(report),
-        activityTimeline:
-          report.activityTimeline ||
-          dayEvents
-            .filter((ev) => ev.isActivity)
-            .slice(-80)
-            .reverse()
-            .map((ev) => ({
-              createdAt: ev.createdAt,
-              eventType: ev.eventType,
-              title: ev.title,
-              body: ev.body,
-              noteId: ev.noteId || null,
-              level: ev.level,
-            })),
-      };
-    }
-
-    const reconciliations = activeUserId ? db.getTimeReconciliations(dateKey, activeUserId) : [];
     return c.json({
       ok: true,
       dateKey,
       todayKey,
       hasActivity: hasDailyReportActivity(report),
       report,
-      reconciliations,
     });
   });
 
-  // 手动触发某天时间核对与每日汇总（不重复触发自动推送）
-  app.post('/api/daily-report/generate', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      dateKey?: string;
-      refreshOnline?: boolean;
-    };
-    const targetDate = body.dateKey || getLocalDateKey();
-    const res = await scheduler.triggerReconcileForDate(
-      targetDate,
-      Boolean(body.refreshOnline),
-      { emitPushEvent: false }
-    );
-    return c.json(res);
-  });
-
-  // 人工标记时间对照项已确认
-  app.post('/api/reconciliations/:id/review', async (c) => {
-    const id = Number(c.req.param('id'));
-    const body = (await c.req.json().catch(() => ({}))) as { reviewNote?: string };
-    db.markReconciliationReviewed(id, body.reviewNote || '已人工核对确认');
-    return c.json({ ok: true });
-  });
-
-  // 5. 控制台操作 API（立即巡视、暂停/恢复、打开浏览器扫码登录、保存配置、测试Bark）
+  // 5. 控制台操作 API（立即巡视、暂停/恢复、打开浏览器扫码登录、保存配置、测试通知）
   app.post('/api/actions/run-now', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       fullScan?: boolean;
