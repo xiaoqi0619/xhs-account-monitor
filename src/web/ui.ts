@@ -2497,7 +2497,7 @@ export function renderDashboardHtml(): string {
               </div>
             </div>
 
-            <div>
+            <div id="cloudSyncSection">
               <h2 class="settings-section-title">云端数据同步</h2>
               <div class="panel">
                 <div class="settings-row">
@@ -3099,6 +3099,8 @@ export function renderDashboardHtml(): string {
         const st = res.status;
         const logoutBtn = document.getElementById('logoutBtn');
         if (logoutBtn) logoutBtn.classList.toggle('hidden', !st.authEnabled);
+        const cloudSyncSec = document.getElementById('cloudSyncSection');
+        if (cloudSyncSec) cloudSyncSec.classList.toggle('hidden', Boolean(st.isHeadlessServer));
         if (st && st.serverNow) {
           const srvMs = Date.parse(st.serverNow);
           if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();

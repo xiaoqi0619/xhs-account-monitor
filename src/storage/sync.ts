@@ -273,6 +273,7 @@ interface CloudSyncOptions {
   remotePassword?: string;
   direction: SyncDirection;
   localStorageRoot?: string;
+  localInstanceId?: string;
   localConfig?: AppConfig;
   applyLocalConfig?: (partial: Partial<SyncableAppConfig>) => AppConfig;
   onProgress?: (msg: string) => void;
@@ -341,8 +342,25 @@ export async function executeCloudSync(
 
     const healthJson = (await healthRes.json().catch(() => ({}))) as {
       ok?: boolean;
+      instanceId?: string;
       authEnabled?: boolean;
     };
+
+    if (
+      options.localInstanceId &&
+      healthJson.instanceId &&
+      healthJson.instanceId === options.localInstanceId
+    ) {
+      return {
+        ok: false,
+        direction: options.direction,
+        message: '云端地址指向的是当前这台服务器自身！请在本地电脑控制台中填写云服务器公网地址再点同步',
+        filesDownloaded: 0,
+        filesUploaded: 0,
+        durationMs: Date.now() - startedAt,
+        finishedAt: nowIso(),
+      };
+    }
 
     if (healthJson.authEnabled) {
       const pwd = String(options.remotePassword || '').trim();

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
@@ -69,6 +70,7 @@ export function createWebApp(
   options?: { storageRoot?: string }
 ): Hono {
   const app = new Hono();
+  const instanceId = crypto.randomUUID();
   const storageRoot = options?.storageRoot || STORAGE_ROOT;
   const photosRoot = options?.storageRoot ? path.join(options.storageRoot, 'photos') : PHOTOS_ROOT;
 
@@ -100,6 +102,7 @@ export function createWebApp(
     return c.json({
       ok: true,
       status: 'up',
+      instanceId,
       isHeadlessServer: isHeadlessServerEnv(),
       authEnabled: Boolean(getWebAuthPassword()),
       timestamp: new Date().toISOString(),
@@ -572,13 +575,19 @@ export function createWebApp(
     try {
       const parsedTarget = new URL(targetUrl);
       const targetPort = parsedTarget.port || (parsedTarget.protocol === 'https:' ? '443' : '80');
-      if (
+      const reqHost = String(c.req.header('host') || '').trim().toLowerCase();
+      const targetHostWithPort = `${parsedTarget.hostname.toLowerCase()}:${targetPort}`;
+      const targetHostNoDefaultPort = parsedTarget.host.toLowerCase();
+      const isSelfLocal =
         (parsedTarget.hostname === 'localhost' || parsedTarget.hostname === '127.0.0.1') &&
-        targetPort === String(curCfg.port || 3000)
-      ) {
+        targetPort === String(curCfg.port || 3000);
+      const isSelfReqHost =
+        Boolean(reqHost) &&
+        (reqHost === targetHostNoDefaultPort || reqHost === targetHostWithPort);
+      if (isSelfLocal || isSelfReqHost) {
         return c.json({
           ok: false,
-          message: '云端地址不能填写当前本机地址，请填写远程云服务器的公网地址',
+          message: '云端地址指向的是当前这台机器自身！请在本地电脑控制台中填写云服务器公网地址再点同步',
         });
       }
     } catch {
@@ -614,6 +623,7 @@ export function createWebApp(
         remotePassword: targetPwd,
         direction,
         localStorageRoot: storageRoot,
+        localInstanceId: instanceId,
         localConfig: scheduler.getConfig(),
         applyLocalConfig: applySyncedConfig,
         onProgress: (msg) => {

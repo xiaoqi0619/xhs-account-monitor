@@ -57,6 +57,7 @@ export class MonitorScheduler {
   private burstRemaining = 0;
   private isRunningNow = false;
   private progressText = '等待启动...';
+  private progressTextBeforeQr: string | null = null;
   private lastRunAt: string | null = null;
   private lastSuccessAt: string | null = null;
   private nextRunAt: string | null = null;
@@ -315,17 +316,40 @@ export class MonitorScheduler {
 
   startWebQrLogin(): { ok: boolean; message: string } {
     const wasPausedAuth = this.mode === 'PAUSED_AUTH';
-    return this.collector.startWebQrLogin(
+    if (this.progressTextBeforeQr === null && !this.progressText.includes('登录二维码')) {
+      this.progressTextBeforeQr = this.progressText;
+    }
+    const res = this.collector.startWebQrLogin(
       5,
       (msg) => {
-        this.progressText = msg;
+        if (!this.isRunningNow) {
+          this.progressText = msg;
+        }
       },
       () => {
         if (wasPausedAuth && this.config.targetProfileUrl) {
           this.resume();
         }
+      },
+      (status, message) => {
+        const prev = this.progressTextBeforeQr;
+        this.progressTextBeforeQr = null;
+        if (this.isRunningNow) return;
+        if (status === 'LOGGED_IN') {
+          this.progressText = message;
+        } else if (prev && !prev.includes('登录二维码')) {
+          this.progressText = prev;
+        } else {
+          this.progressText = this.config.targetProfileUrl
+            ? '监控运行中，等待下次检查'
+            : '尚未填写监控目标链接';
+        }
       }
     );
+    if (!res.ok) {
+      this.progressTextBeforeQr = null;
+    }
+    return res;
   }
 
   getWebQrLoginState(): WebQrLoginState {
@@ -342,6 +366,16 @@ export class MonitorScheduler {
 
   cancelWebQrLogin(): void {
     this.collector.cancelWebQrLogin();
+    if (!this.isRunningNow && this.progressText.includes('登录二维码')) {
+      const prev = this.progressTextBeforeQr;
+      this.progressTextBeforeQr = null;
+      this.progressText =
+        prev && !prev.includes('登录二维码')
+          ? prev
+          : this.config.targetProfileUrl
+          ? '监控运行中，等待下次检查'
+          : '尚未填写监控目标链接';
+    }
   }
 
   async exportSessionCookies() {

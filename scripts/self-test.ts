@@ -575,6 +575,7 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_qqMailUser') &&
         htmlBody.includes('cfg_qqMailAuthCode') &&
         htmlBody.includes('cfg_publicBaseUrl') &&
+        htmlBody.includes('cloudSyncSection') &&
         htmlBody.includes('cfg_cloudSyncUrl') &&
         htmlBody.includes('cfg_cloudSyncPassword') &&
         htmlBody.includes('syncBothBtn') &&
@@ -1492,6 +1493,21 @@ async function runSelfTest(): Promise<void> {
       assert.equal(sync2.pushed?.notesInserted, 0);
       assert.equal(sync2.pushed?.notesUpdated, 0);
       assert.equal(sync2.pushed?.recordsAdded, 0);
+
+      // 9.5 防止在云端服务器控制台误填自己公网地址造成「自己同步自己」
+      const remoteHealth = (await (await fetch(`${remoteUrl}/api/health`)).json()) as {
+        instanceId?: string;
+      };
+      assert.ok(remoteHealth.instanceId, '/api/health 必须返回唯一 instanceId 以拦截自同步');
+      const selfSyncRes = await executeCloudSync(cloudSyncDb, {
+        remoteUrl,
+        remotePassword: 'sync-test-password-888',
+        direction: 'BOTH',
+        localStorageRoot: cloudSyncStorage,
+        localInstanceId: remoteHealth.instanceId,
+      });
+      assert.equal(selfSyncRes.ok, false, '当远端 instanceId 与本机相同时必须拒绝自同步');
+      assert.ok(selfSyncRes.message.includes('自身'), '拒绝自同步提示应明确告知请在本地电脑执行同步');
     } finally {
       if (prevSyncPwd === undefined) delete process.env.WEB_PASSWORD;
       else process.env.WEB_PASSWORD = prevSyncPwd;

@@ -720,7 +720,8 @@ export class XhsCollector {
   startWebQrLogin(
     maxWaitMinutes = 3,
     onProgress?: (msg: string) => void,
-    onSuccess?: (nickname: string) => void
+    onSuccess?: (nickname: string) => void,
+    onFinish?: (status: WebQrLoginState['status'], message: string) => void
   ): { ok: boolean; message: string } {
     if (this.webQrState.active) {
       return { ok: true, message: '网页扫码会话已在运行中' };
@@ -769,7 +770,19 @@ export class XhsCollector {
             nickname: initialCheck.nickname,
             updatedAt: nowIso(),
           };
+          onProgress?.(this.webQrState.message);
           onSuccess?.(initialCheck.nickname);
+          return;
+        }
+
+        if (this.qrCancelRequested) {
+          this.webQrState = {
+            active: false,
+            status: 'CANCELLED',
+            message: '已取消网页扫码登录',
+            qrImageDataUrl: null,
+            updatedAt: nowIso(),
+          };
           return;
         }
 
@@ -805,6 +818,7 @@ export class XhsCollector {
           interactiveMode: this.qrInteractiveMode,
           updatedAt: nowIso(),
         };
+        onProgress?.(this.webQrState.message);
 
         this.qrDeadlineMs = Date.now() + maxWaitMinutes * 60_000;
         let lastShotAt = Date.now();
@@ -926,6 +940,7 @@ export class XhsCollector {
           await context.close().catch(() => {});
         }
         browserBusy = false;
+        onFinish?.(this.webQrState.status, this.webQrState.message);
       }
     })();
 
