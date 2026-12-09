@@ -357,15 +357,17 @@ export function runMidnightReconcileAndDailySummary(
     newCommentsCount = candidateComments.length;
   }
 
-  const maxHourVal = Math.max(...hourlyActivity);
+  const activeHours = hourlyActivity
+    .map((cnt, h) => ({ cnt, h }))
+    .filter((x) => x.cnt > 0)
+    .map((x) => x.h);
+  const maxHourVal = activeHours.length > 0 ? Math.max(...hourlyActivity) : 0;
   const peakHoursText =
-    maxHourVal > 0
-      ? hourlyActivity
-          .map((cnt, h) => ({ cnt, h }))
-          .filter((x) => x.cnt === maxHourVal)
-          .map((x) => `${String(x.h).padStart(2, '0')}:00-${String(x.h).padStart(2, '0')}:59`)
-          .join('、')
-      : '全天平稳无明显异动峰值';
+    activeHours.length > 0
+      ? `${String(activeHours[0]).padStart(2, '0')}:00-${String(
+          activeHours[activeHours.length - 1]
+        ).padStart(2, '0')}:59`
+      : '无动静';
 
   // 构建笔记互动排行
   const allNotes = db.getAllNotes(userId || undefined);

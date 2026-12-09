@@ -1336,93 +1336,126 @@ export function renderDashboardHtml(): string {
       padding-bottom: 10px;
       border-bottom: 1px solid var(--border);
     }
+    .drawer-panel-wide {
+      width: min(760px, 100vw);
+    }
     .daily-profile-card {
-      background: var(--bg-subtle);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr);
+      align-items: stretch;
+      background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: 10px;
+      box-shadow: var(--specular);
+      overflow: hidden;
+    }
+    .daily-split-pane {
       padding: 14px 16px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
-    }
-    .daily-profile-top {
-      display: flex;
-      align-items: flex-start;
+      justify-content: space-between;
       gap: 12px;
       min-width: 0;
     }
-    .daily-avatar-diff {
-      display: inline-flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
+    .daily-split-pane.is-updated {
+      background: linear-gradient(135deg, var(--accent-soft), transparent 72%);
     }
-    .daily-avatar-sm {
-      width: 34px;
-      height: 34px;
+    .daily-split-pane.is-empty {
+      background: var(--bg-subtle);
+      min-height: 112px;
+    }
+    .daily-split-sep {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-left: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+      opacity: 0.45;
+    }
+    .daily-split-sep.is-active {
+      color: var(--accent);
+      background: var(--accent-soft);
+      opacity: 1;
+    }
+    .daily-pane-head {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+    .daily-pane-avatar {
+      width: 38px;
+      height: 38px;
       border-radius: 50%;
       object-fit: cover;
       border: 1px solid var(--border-strong);
-      cursor: pointer;
+      cursor: zoom-in;
+      background: var(--bg-elevated);
+      flex-shrink: 0;
     }
-    .daily-old {
-      color: var(--text-muted);
-      text-decoration: line-through;
-      font-weight: 400;
+    .daily-pane-avatar.is-changed {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
     }
-    .daily-arrow {
-      color: var(--warn);
-      font-weight: 700;
-      margin: 0 3px;
+    .daily-pane-tags {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 4px;
     }
     .daily-win-tag {
       font-size: 10.5px;
       color: var(--text-muted);
+      line-height: 1.25;
     }
     .daily-bio-line {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-secondary);
-      margin-top: 4px;
+      margin-top: 5px;
       word-break: break-word;
     }
-    .daily-metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
+    .daily-bio-line.is-changed {
+      color: var(--text-primary);
+    }
+    .daily-pane-metrics {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
       padding-top: 10px;
       border-top: 1px solid var(--border);
     }
-    .daily-metric-cell {
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
+    .daily-pane-metric {
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 2px;
       min-width: 0;
     }
-    .daily-metric-cell.changed {
-      border-color: var(--accent-border);
-      background: var(--accent-soft);
-    }
-    .daily-metric-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    .daily-pane-val {
+      display: inline-flex;
+      align-items: baseline;
       gap: 4px;
-      font-size: 11px;
-      color: var(--text-muted);
-    }
-    .daily-metric-val {
-      font-size: 14.5px;
+      font-size: 14px;
       font-weight: 600;
       color: var(--text-primary);
-      display: flex;
-      align-items: baseline;
-      gap: 3px;
-      flex-wrap: wrap;
+      line-height: 1.2;
+    }
+    .daily-delta-up {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ok);
+    }
+    .daily-delta-down {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--danger);
+    }
+    .daily-pane-lbl {
+      font-size: 11px;
+      color: var(--text-muted);
     }
     .hourly-bars {
       display: grid;
@@ -1848,7 +1881,9 @@ export function renderDashboardHtml(): string {
       .settings-row { grid-template-columns: 1fr; gap: 6px; }
       .review-two-col { grid-template-columns: 1fr; }
       .review-cal-cell { min-height: 40px; padding: 4px; }
-      .daily-metrics-grid { grid-template-columns: 1fr; }
+      .daily-profile-card { grid-template-columns: 1fr; }
+      .daily-split-sep { height: 24px; border-left: none; border-right: none; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+      .daily-split-sep svg { transform: rotate(90deg); }
     }
   </style>
 </head>
@@ -2518,7 +2553,7 @@ export function renderDashboardHtml(): string {
 
   <!-- Slide-Over Daily Summary Mini-Calendar Drawer -->
   <div id="dailySummaryDrawer" class="drawer-mask hidden" role="dialog" aria-modal="true" aria-label="每日汇总" onclick="if(event.target===this)closeDailySummaryDrawer()">
-    <div class="drawer-panel">
+    <div class="drawer-panel drawer-panel-wide">
       <div class="drawer-header">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
           <div style="font-size:14px;font-weight:600;">每日汇总</div>
@@ -3643,7 +3678,7 @@ export function renderDashboardHtml(): string {
       const a = (rep && rep.account) || null;
 
       if (!a && !fallbackProf) {
-        card.innerHTML = '<div style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:12px 0;">暂无账号数据</div>';
+        card.innerHTML = '<div class="daily-split-pane" style="grid-column:1/-1;text-align:center;color:var(--text-muted);font-size:12.5px;">暂无账号数据</div>';
         return;
       }
 
@@ -3652,109 +3687,163 @@ export function renderDashboardHtml(): string {
       const avChanged = Boolean(a && a.avatarChanged && avStart && avEnd && avStart !== avEnd);
       const avWin = (a && a.avatarChangeWindow) || '';
 
-      let avatarHtml = '';
-      if (avChanged) {
-        const avKey = registerLightboxGroup([avStart, avEnd]);
-        avatarHtml = '<div class="daily-avatar-diff">' +
-          '<div style="display:flex;align-items:center;gap:4px;">' +
-            '<img class="daily-avatar-sm" src="' + esc(avStart) + '" alt="旧头像" onclick="openLightboxGroup(\\'' + avKey + '\\',0)" />' +
-            '<span class="daily-arrow">→</span>' +
-            '<img class="daily-avatar-sm" src="' + esc(avEnd) + '" alt="新头像" onclick="openLightboxGroup(\\'' + avKey + '\\',1)" />' +
-          '</div>' +
-          (avWin ? '<span class="daily-win-tag mono">' + esc(avWin) + '</span>' : '') +
-        '</div>';
-      } else if (avEnd) {
-        avatarHtml = '<img class="profile-avatar" src="' + esc(avEnd) + '" alt="账号头像" onclick="openSingleLightbox(\\'' + esc(avEnd) + '\\')" />';
-      }
-
       const nickEnd = (a && (a.nicknameEnd || a.nickname)) || (fallbackProf && fallbackProf.nickname) || '-';
       const nickStart = (a && a.nicknameStart) || nickEnd;
       const nickChanged = Boolean(a && nickStart && nickEnd && nickStart !== nickEnd);
       const nickWin = (a && a.nicknameChangeWindow) || '';
       const redId = (a && a.redId) || (fallbackProf && fallbackProf.redId) || '';
 
-      const nameHtml = nickChanged
-        ? '<span class="daily-old">' + esc(nickStart) + '</span><span class="daily-arrow">→</span><span class="profile-name">' + esc(nickEnd) + '</span>' +
-          (nickWin ? '<span class="pill warn mono">' + esc(nickWin) + '</span>' : '')
-        : '<span class="profile-name">' + esc(nickEnd) + '</span>' +
-          (redId ? '<span class="mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(redId) + '</span>' : '');
-
       const genderEnd = a && a.genderEnd !== undefined ? a.genderEnd : ((fallbackProf && fallbackProf.gender) || '');
       const genderStart = a && a.genderStart !== undefined ? a.genderStart : genderEnd;
       const genderChanged = Boolean(a && genderStart !== genderEnd);
       const genderWin = (a && a.genderChangeWindow) || '';
-      let genderPillHtml = '';
-      if (genderChanged) {
-        genderPillHtml = '<span class="pill warn">' + esc(genderStart || '未设') + ' → ' + esc(genderEnd || '未设') + (genderWin ? ' · ' + esc(genderWin) : '') + '</span>';
-      } else if (genderEnd) {
-        genderPillHtml = '<span class="pill">' + esc(genderEnd) + '</span>';
-      }
 
       const ipEnd = (a && a.ipLocationEnd) || (a && a.ipLocationStart) || (fallbackProf && fallbackProf.ipLocation) || '';
       const ipStart = (a && a.ipLocationStart) || ipEnd;
       const ipChanged = Boolean(a && ((a.ipChangeEvents || 0) > 0 || (ipStart && ipEnd && ipStart !== ipEnd)));
       const ipWin = (a && a.ipChangeWindow) || '';
-      let ipPillHtml = '';
-      if (ipChanged) {
-        ipPillHtml = '<span class="pill warn"><span class="pill-dot"></span>IP ' + esc(ipStart || '未知') + ' → ' + esc(ipEnd || '未知') + (ipWin ? ' · ' + esc(ipWin) : '') + '</span>';
-      } else if (ipEnd) {
-        ipPillHtml = '<span class="pill ok"><span class="pill-dot"></span>IP ' + esc(ipEnd) + '</span>';
-      }
 
       const bioEnd = a && a.bioEnd !== undefined ? a.bioEnd : ((fallbackProf && fallbackProf.desc) || '');
       const bioStart = a && a.bioStart !== undefined ? a.bioStart : bioEnd;
       const bioChanged = Boolean(a && bioStart !== bioEnd);
       const bioWin = (a && a.bioChangeWindow) || '';
-      let bioHtml = '';
-      if (bioChanged) {
-        bioHtml = '<div class="daily-bio-line">' +
-          '<span class="daily-old">' + esc(bioStart || '（空白）') + '</span>' +
-          '<span class="daily-arrow">→</span>' +
-          '<span>' + esc(bioEnd || '（空白）') + '</span>' +
-          (bioWin ? ' <span class="daily-win-tag mono">' + esc(bioWin) + '</span>' : '') +
-        '</div>';
-      } else if (bioEnd) {
-        bioHtml = '<div class="daily-bio-line">' + esc(bioEnd) + '</div>';
-      }
 
-      const buildMetricCell = function(label, startVal, endVal, winText) {
-        const s = Number(startVal || 0);
-        const e = Number(endVal || 0);
-        const diff = e - s;
-        const changed = diff !== 0;
-        const deltaBadge = changed
-          ? '<span class="pill ' + (diff > 0 ? 'ok' : 'danger') + ' mono" style="padding:0 5px;font-size:10.5px;">' + esc(fmtSigned(diff)) + '</span>'
+      const fStart = Number(a ? a.followsStart : (fallbackProf ? fallbackProf.followsNum : 0)) || 0;
+      const fEnd = Number(a ? a.followsEnd : (fallbackProf ? fallbackProf.followsNum : 0)) || 0;
+      const fanStart = Number(a ? a.fansStart : (fallbackProf ? fallbackProf.fansNum : 0)) || 0;
+      const fanEnd = Number(a ? a.fansEnd : (fallbackProf ? fallbackProf.fansNum : 0)) || 0;
+      const iStart = Number(a ? a.interactionStart : (fallbackProf ? fallbackProf.interactionNum : 0)) || 0;
+      const iEnd = Number(a ? a.interactionEnd : (fallbackProf ? fallbackProf.interactionNum : 0)) || 0;
+
+      const fDiff = fEnd - fStart;
+      const fanDiff = fanEnd - fanStart;
+      const iDiff = iEnd - iStart;
+
+      const hasProfileUpdate = avChanged || nickChanged || genderChanged || ipChanged || bioChanged || fDiff !== 0 || fanDiff !== 0 || iDiff !== 0;
+
+      const renderPane = function(opts) {
+        const avHtml = opts.avatar
+          ? '<img class="daily-pane-avatar' + (opts.avatarChanged ? ' is-changed' : '') + '" src="' + esc(opts.avatar) + '" alt="账号头像" onclick="openSingleLightbox(\\'' + esc(opts.avatar) + '\\')" />'
           : '';
-        const valHtml = changed
-          ? '<span class="daily-old num">' + esc(s) + '</span><span class="daily-arrow">→</span><span class="num">' + esc(e) + '</span>'
-          : '<span class="num">' + esc(e) + '</span>';
-        return '<div class="daily-metric-cell' + (changed ? ' changed' : '') + '">' +
-          '<div class="daily-metric-head"><span>' + esc(label) + '</span>' + deltaBadge + '</div>' +
-          '<div class="daily-metric-val">' + valHtml + '</div>' +
-          (changed && winText ? '<div class="daily-win-tag mono">' + esc(winText) + '</div>' : '') +
+        const nameStyle = opts.nickChanged ? ' style="color:var(--accent);"' : '';
+        const tags = [];
+        if (opts.gender || opts.genderChanged) {
+          tags.push('<span class="pill' + (opts.genderChanged ? ' warn' : '') + '">' + esc(opts.gender || '未设') + '</span>');
+        }
+        if (opts.ip) {
+          tags.push('<span class="pill ' + (opts.ipChanged ? 'warn' : 'ok') + '"><span class="pill-dot"></span>IP ' + esc(opts.ip) + '</span>');
+        }
+        const profileWins = [opts.avWin, opts.nickWin, opts.genderWin, opts.ipWin, opts.bioWin].filter(Boolean);
+        const bioText = opts.bioChanged ? (opts.bio || '（空白）') : opts.bio;
+        const bioHtml = bioText
+          ? '<div class="daily-bio-line' + (opts.bioChanged ? ' is-changed' : '') + '">' + esc(bioText) + '</div>'
+          : '';
+        const winRowHtml = profileWins.length > 0
+          ? '<div class="daily-win-tag mono" style="margin-top:4px;">' + esc(profileWins[0]) + '</div>'
+          : '';
+
+        const renderMetric = function(label, val, diff, win) {
+          const deltaHtml = diff
+            ? '<span class="' + (diff > 0 ? 'daily-delta-up' : 'daily-delta-down') + ' mono">' + esc(fmtSigned(diff)) + '</span>'
+            : '';
+          return '<div class="daily-pane-metric">' +
+            '<div class="daily-pane-val num"><span>' + esc(val) + '</span>' + deltaHtml + '</div>' +
+            '<div class="daily-pane-lbl">' + esc(label) + '</div>' +
+            (diff && win ? '<div class="daily-win-tag mono">' + esc(win) + '</div>' : '') +
+          '</div>';
+        };
+
+        return '<div class="daily-split-pane' + (opts.isUpdatedPane ? ' is-updated' : '') + '">' +
+          '<div>' +
+            '<div class="daily-pane-head">' +
+              avHtml +
+              '<div style="min-width:0;flex:1;">' +
+                '<div class="profile-title-row">' +
+                  '<span class="profile-name"' + nameStyle + '>' + esc(opts.nickname) + '</span>' +
+                  (redId ? '<span class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(redId) + '</span>' : '') +
+                '</div>' +
+                (tags.length ? '<div class="daily-pane-tags">' + tags.join('') + '</div>' : '') +
+              '</div>' +
+            '</div>' +
+            bioHtml +
+            winRowHtml +
+          '</div>' +
+          '<div class="daily-pane-metrics">' +
+            renderMetric('关注', opts.follows, opts.followsDiff, opts.followsWin) +
+            renderMetric('粉丝', opts.fans, opts.fansDiff, opts.fansWin) +
+            renderMetric('获赞与收藏', opts.interaction, opts.interactionDiff, opts.interactionWin) +
+          '</div>' +
         '</div>';
       };
 
-      const fStart = a ? a.followsStart : (fallbackProf ? fallbackProf.followsNum : 0);
-      const fEnd = a ? a.followsEnd : (fallbackProf ? fallbackProf.followsNum : 0);
-      const fanStart = a ? a.fansStart : (fallbackProf ? fallbackProf.fansNum : 0);
-      const fanEnd = a ? a.fansEnd : (fallbackProf ? fallbackProf.fansNum : 0);
-      const iStart = a ? a.interactionStart : (fallbackProf ? fallbackProf.interactionNum : 0);
-      const iEnd = a ? a.interactionEnd : (fallbackProf ? fallbackProf.interactionNum : 0);
+      const leftPaneHtml = renderPane({
+        isUpdatedPane: false,
+        avatar: avStart,
+        avatarChanged: false,
+        nickname: nickStart,
+        nickChanged: false,
+        gender: genderStart,
+        genderChanged: false,
+        ip: ipStart,
+        ipChanged: false,
+        bio: bioStart,
+        bioChanged: false,
+        follows: fStart,
+        followsDiff: 0,
+        fans: fanStart,
+        fansDiff: 0,
+        interaction: iStart,
+        interactionDiff: 0
+      });
 
-      card.innerHTML =
-        '<div class="daily-profile-top">' +
-          avatarHtml +
-          '<div style="min-width:0;flex:1;">' +
-            '<div class="profile-title-row">' + nameHtml + genderPillHtml + ipPillHtml + '</div>' +
-            bioHtml +
-          '</div>' +
-        '</div>' +
-        '<div class="daily-metrics-grid">' +
-          buildMetricCell('关注', fStart, fEnd, a && a.followsChangeWindow) +
-          buildMetricCell('粉丝', fanStart, fanEnd, a && a.fansChangeWindow) +
-          buildMetricCell('获赞与收藏', iStart, iEnd, a && a.interactionChangeWindow) +
-        '</div>';
+      const sepHtml = '<div class="daily-split-sep' + (hasProfileUpdate ? ' is-active' : '') + '" aria-hidden="true">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>' +
+      '</div>';
+
+      const rightPaneHtml = hasProfileUpdate
+        ? renderPane({
+            isUpdatedPane: true,
+            avatar: avEnd,
+            avatarChanged: avChanged,
+            avWin: avChanged ? avWin : '',
+            nickname: nickEnd,
+            nickChanged: nickChanged,
+            nickWin: nickChanged ? nickWin : '',
+            gender: genderEnd,
+            genderChanged: genderChanged,
+            genderWin: genderChanged ? genderWin : '',
+            ip: ipEnd,
+            ipChanged: ipChanged,
+            ipWin: ipChanged ? ipWin : '',
+            bio: bioEnd,
+            bioChanged: bioChanged,
+            bioWin: bioChanged ? bioWin : '',
+            follows: fEnd,
+            followsDiff: fDiff,
+            followsWin: a && a.followsChangeWindow,
+            fans: fanEnd,
+            fansDiff: fanDiff,
+            fansWin: a && a.fansChangeWindow,
+            interaction: iEnd,
+            interactionDiff: iDiff,
+            interactionWin: a && a.interactionChangeWindow
+          })
+        : '<div class="daily-split-pane is-empty"></div>';
+
+      card.innerHTML = leftPaneHtml + sepHtml + rightPaneHtml;
+    }
+
+    function computeDailyActiveSpanText(hourlyArr) {
+      let firstH = -1;
+      let lastH = -1;
+      for (let h = 0; h < 24; h++) {
+        if ((hourlyArr[h] || 0) > 0) {
+          if (firstH === -1) firstH = h;
+          lastH = h;
+        }
+      }
+      if (firstH === -1) return '无动静';
+      return String(firstH).padStart(2, '0') + ':00-' + String(lastH).padStart(2, '0') + ':59';
     }
 
     function renderDailyActivitySection() {
@@ -3779,7 +3868,7 @@ export function renderDashboardHtml(): string {
         if (peakPill) peakPill.textContent = '已选 ' + rangeLabel;
         if (titleEl) titleEl.textContent = rangeLabel + ' 区间动态';
       } else {
-        if (peakPill) peakPill.textContent = (rep && rep.peakHoursText) || '无动静';
+        if (peakPill) peakPill.textContent = computeDailyActiveSpanText(hourly);
         if (titleEl) titleEl.textContent = '当日动态';
       }
 

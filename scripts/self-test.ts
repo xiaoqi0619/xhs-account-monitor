@@ -1693,6 +1693,15 @@ async function runSelfTest(): Promise<void> {
     );
     const sumHourly = report.hourlyActivity.reduce((a, b) => a + b, 0);
     assert.equal(sumHourly, report.activityTimeline!.length, '24 小时活动分布图总计必须与区间动态明细条数严格一致');
+    const firstActiveH = report.hourlyActivity.findIndex((c) => c > 0);
+    const lastActiveH = report.hourlyActivity.length - 1 - [...report.hourlyActivity].reverse().findIndex((c) => c > 0);
+    assert.ok(firstActiveH >= 0 && lastActiveH > firstActiveH, '测试日应存在跨多小时活动分布');
+    assert.equal(
+      report.peakHoursText,
+      `${String(firstActiveH).padStart(2, '0')}:00-${String(lastActiveH).padStart(2, '0')}:59`,
+      '活动分布图时段范围应覆盖最早活跃小时到最晚活跃小时'
+    );
+    assert.equal(quietDayRes.report.peakHoursText, '无动静', '无动静日时段范围应显示无动静');
     assert.equal(quietDayRes.report.account.nicknameEnd, '测试博主改名版', '无动静日也应默认展示当前账号资料');
     assert.equal(quietDayRes.report.account.followsNet, 0, '无动静日净变化应为 0（不画箭头）');
 
