@@ -1951,6 +1951,95 @@ async function runSelfTest(): Promise<void> {
       );
       assert.equal(editDb.getNote('edit_n1')?.lastEditedTimeText, '2099-07-10 11:42:08');
       assert.equal(editDb.getNoteRevisions('edit_n1').length, 1);
+
+      // 12.3 历史已入库的 CDN 同图误报改文动态/对比/版本记录自愈清除，且不伤及真实编辑记录
+      const fakeChangedAt = '2099-07-10T04:05:00.000Z';
+      const fakeDump = editDb.exportSyncDump();
+      editDb.mergeSyncDump({
+        ...fakeDump,
+        tables: {
+          ...fakeDump.tables,
+          note_revisions: [
+            {
+              note_id: 'edit_n1',
+              old_title: '普通日常',
+              new_title: '普通日常',
+              old_desc: '原文内容\n第二行',
+              new_desc: '原文内容\n第二行',
+              old_images_json: JSON.stringify([
+                'https://sns-webpic-qc.xhscdn.com/209907100100/sigA/same_img_key_1!nd_dft_wlteh_webp_3',
+                'https://sns-webpic-qc.xhscdn.com/209907100300/sigB/same_img_key_1!nd_dft_wlteh_webp_3',
+              ]),
+              new_images_json: JSON.stringify([
+                'https://sns-webpic-qc.xhscdn.com/209907100405/sigC/same_img_key_1!nd_dft_wlteh_webp_3',
+              ]),
+              edited_at_ms: new Date(fakeChangedAt).getTime(),
+              edited_time_text: '约 2099-07-10 12:05:00（修改区间：假误报）',
+              rendered_time_text: '06-01',
+              estimated_edit_window: '约 2099-07-10 12:05:00',
+              changed_at: fakeChangedAt,
+            },
+          ],
+          events: [
+            {
+              user_id: 'edit_uid_001',
+              event_type: 'NOTE_UPDATED',
+              title: '【修改笔记】防误报测试号：《普通日常》',
+              body: '假误报动态',
+              note_id: 'edit_n1',
+              comment_id: null,
+              level: 'timeSensitive',
+              should_push: 1,
+              triggers_burst: 1,
+              is_activity: 1,
+              before_json: null,
+              after_json: null,
+              pushed_at: null,
+              push_error: null,
+              date_key: '2099-07-10',
+              created_at: fakeChangedAt,
+            },
+          ],
+          comparison_records: [
+            {
+              user_id: 'edit_uid_001',
+              date_key: '2099-07-10',
+              compare_type: 'NOTE_EDITED',
+              note_id: 'edit_n1',
+              comment_id: null,
+              note_title: '普通日常',
+              author_nickname: '防误报测试号',
+              local_saved_content: '原存档',
+              new_content_if_edited: '修改后',
+              local_photo_paths_json: '[]',
+              note_publish_time: '2099-06-01 12:00:00',
+              comment_publish_time: null,
+              first_captured_time: '2099-07-10 10:00:00',
+              last_seen_alive_time: null,
+              detected_change_time: '2099-07-10 12:05:00',
+              estimated_action_time_text: '约 2099-07-10 12:05:00',
+              survival_minutes: null,
+              summary_text: '假误报对比',
+              created_at: '2099-07-10 12:05:00',
+            },
+          ],
+        },
+      });
+      assert.equal(
+        editDb.getNoteRevisions('edit_n1').length,
+        1,
+        '同图 CDN 签名误报的历史 revision 必须被自动清除，真实编辑 revision 必须保留'
+      );
+      assert.equal(
+        editDb.getRecentEvents(50, undefined, 'edit_uid_001').filter((e) => e.eventType === 'NOTE_UPDATED').length,
+        1,
+        '同图 CDN 签名误报的 NOTE_UPDATED 动态必须被自动清除，仅保留 1 条真实修改动态'
+      );
+      assert.equal(
+        editDb.getComparisonRecords({ userId: 'edit_uid_001', compareType: 'NOTE_EDITED' }).length,
+        1,
+        '同图 CDN 签名误报的 NOTE_EDITED 对比记录必须被自动清除，仅保留 1 条真实改文对比'
+      );
     } finally {
       editDb.close();
       cleanupPaths.push(

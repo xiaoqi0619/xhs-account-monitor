@@ -787,6 +787,194 @@ export class MonitorDatabase {
         this.getMeta('baseline_completed_at') || nowIso()
       );
     }
+
+    // 自愈清理历史上因同图 CDN 临时签名 URL 膨胀产生的误报改文动态、对比记录与版本快照
+    try {
+      this.cleanupFalseCdnEditRecords();
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 精准清理历史上因同图 CDN 临时签名 URL 膨胀造成的误报改文记录（仅清理标题与正文完全一致且去重图片完全相同的假版本），
+   * 同步清理配套的 NOTE_UPDATED 动态、NOTE_EDITED 对比记录、恢复笔记编辑字段并失效受影响的日报与复盘快照。
+   */
+  private cleanupFalseCdnEditRecords(): number {
+    const normText = (s: unknown): string => String(s || '').replace(/\r\n/g, '\n').trim();
+    const parseStrArr = (raw: unknown): string[] => {
+      try {
+        const arr = JSON.parse(String(raw || '[]'));
+        return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    };
+    const buildDetectedTimeCandidates = (isoStr: string): string[] => {
+      const out = new Set<string>([isoStr]);
+      const d = new Date(isoStr);
+      if (!Number.isNaN(d.getTime())) {
+        out.add(formatDateTime(d));
+        const p = (n: number) => String(n).padStart(2, '0');
+        out.add(
+          `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
+        );
+        const cst = new Date(d.getTime() + 8 * 3600_000);
+        out.add(
+          `${cst.getUTCFullYear()}-${p(cst.getUTCMonth() + 1)}-${p(cst.getUTCDate())} ${p(cst.getUTCHours())}:${p(cst.getUTCMinutes())}:${p(cst.getUTCSeconds())}`
+        );
+      }
+      return [...out];
+    };
+
+    const revs = this.db
+      .prepare(
+        'SELECT id, note_id, old_title, new_title, old_desc, new_desc, old_images_json, new_images_json, changed_at FROM note_revisions ORDER BY id ASC'
+      )
+      .all() as Array<{
+      id: number;
+      note_id: string;
+      old_title: string;
+      new_title: string;
+      old_desc: string;
+      new_desc: string;
+      old_images_json: string;
+      new_images_json: string;
+      changed_at: string;
+    }>;
+
+    const falseRevs = revs.filter((r) => {
+      if (normText(r.old_title) !== normText(r.new_title)) return false;
+      if (normText(r.old_desc) !== normText(r.new_desc)) return false;
+      const oldImgs = parseStrArr(r.old_images_json);
+      const newImgs = parseStrArr(r.new_images_json);
+      if (oldImgs.length === 0 || newImgs.length === 0 || oldImgs.length === newImgs.length) {
+        return false;
+      }
+      const oldKeys = dedupeXhsImageUrls(oldImgs)
+        .map((u) => extractXhsImageKey(u))
+        .sort();
+      const newKeys = dedupeXhsImageUrls(newImgs)
+        .map((u) => extractXhsImageKey(u))
+        .sort();
+      return oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i]);
+    });
+
+    if (falseRevs.length === 0) return 0;
+
+    const affectedNoteIds = new Set<string>();
+    const affectedUserDates = new Set<string>();
+    const affectedUsers = new Set<string>();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const delRevStmt = this.db.prepare('DELETE FROM note_revisions WHERE id = ?');
+      const selEvStmt = this.db.prepare(
+        "SELECT id, user_id, date_key FROM events WHERE event_type = 'NOTE_UPDATED' AND note_id = ? AND created_at = ?"
+      );
+      const delEvStmt = this.db.prepare('DELETE FROM events WHERE id = ?');
+      const selCompStmt = this.db.prepare(
+        "SELECT id, user_id, date_key, detected_change_time, created_at FROM comparison_records WHERE compare_type = 'NOTE_EDITED' AND note_id = ?"
+      );
+      const delCompStmt = this.db.prepare('DELETE FROM comparison_records WHERE id = ?');
+
+      for (const r of falseRevs) {
+        delRevStmt.run(r.id);
+        affectedNoteIds.add(r.note_id);
+
+        const evRows = selEvStmt.all(r.note_id, r.changed_at) as Array<{
+          id: number;
+          user_id: string;
+          date_key: string;
+        }>;
+        for (const ev of evRows) {
+          delEvStmt.run(ev.id);
+          if (ev.user_id) {
+            affectedUsers.add(ev.user_id);
+            if (ev.date_key) affectedUserDates.add(`${ev.user_id}|${ev.date_key}`);
+          }
+        }
+
+        const timeCandidates = new Set(buildDetectedTimeCandidates(r.changed_at));
+        const compRows = selCompStmt.all(r.note_id) as Array<{
+          id: number;
+          user_id: string;
+          date_key: string;
+          detected_change_time: string;
+          created_at: string;
+        }>;
+        for (const cp of compRows) {
+          if (timeCandidates.has(cp.detected_change_time) || timeCandidates.has(cp.created_at)) {
+            delCompStmt.run(cp.id);
+            if (cp.user_id) {
+              affectedUsers.add(cp.user_id);
+              if (cp.date_key) affectedUserDates.add(`${cp.user_id}|${cp.date_key}`);
+            }
+          }
+        }
+      }
+
+      const selNoteStmt = this.db.prepare(
+        'SELECT user_id, published_at, updated_at FROM notes WHERE note_id = ?'
+      );
+      const selLatestRevStmt = this.db.prepare(
+        'SELECT edited_at_ms, edited_time_text FROM note_revisions WHERE note_id = ? ORDER BY id DESC'
+      );
+      const updNoteStmt = this.db.prepare(
+        'UPDATE notes SET last_edited_at_ms = ?, last_edited_time_text = ?, edit_count = ? WHERE note_id = ?'
+      );
+
+      for (const noteId of affectedNoteIds) {
+        const noteRow = selNoteStmt.get(noteId) as
+          | { user_id: string; published_at: number | null; updated_at: number | null }
+          | undefined;
+        if (!noteRow) continue;
+        if (noteRow.user_id) affectedUsers.add(noteRow.user_id);
+
+        const remaining = selLatestRevStmt.all(noteId) as Array<{
+          edited_at_ms: number | null;
+          edited_time_text: string;
+        }>;
+        if (remaining.length > 0) {
+          updNoteStmt.run(
+            remaining[0].edited_at_ms,
+            remaining[0].edited_time_text || '',
+            remaining.length,
+            noteId
+          );
+        } else if (
+          noteRow.updated_at &&
+          noteRow.published_at &&
+          noteRow.updated_at > noteRow.published_at + 60_000
+        ) {
+          updNoteStmt.run(noteRow.updated_at, formatDateTime(noteRow.updated_at), 0, noteId);
+        } else {
+          updNoteStmt.run(null, '', 0, noteId);
+        }
+      }
+
+      const delDailyStmt = this.db.prepare(
+        'DELETE FROM daily_reports WHERE user_id = ? AND date_key = ?'
+      );
+      for (const key of affectedUserDates) {
+        const [uid, dk] = key.split('|');
+        if (uid && dk) delDailyStmt.run(uid, dk);
+      }
+
+      const delSnapStmt = this.db.prepare(
+        'DELETE FROM review_analytics_snapshots WHERE user_id = ?'
+      );
+      for (const uid of affectedUsers) {
+        delSnapStmt.run(uid);
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return falseRevs.length;
   }
 
   close(): void {
@@ -3598,6 +3786,13 @@ export class MonitorDatabase {
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+
+    // 合并后顺手清理来自旧端同步的同图 CDN 签名误报改文记录，防止死灰复燃
+    try {
+      this.cleanupFalseCdnEditRecords();
+    } catch {
+      // ignore
     }
 
     return stats;
