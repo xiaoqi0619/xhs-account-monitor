@@ -2581,7 +2581,7 @@ export class MonitorDatabase {
       exportedAt: nowIso(),
       tables: {
         kv_meta: pickAll(
-          "SELECT key, value, updated_at FROM kv_meta WHERE key NOT LIKE 'web_auth_%'"
+          "SELECT key, value, updated_at FROM kv_meta WHERE key NOT LIKE 'web_auth_%' AND key != 'config_updated_at'"
         ),
         profile_snapshots: pickAll(
           `SELECT user_id, red_id, nickname, gender, avatar, local_avatar_path, desc, ip_location,
@@ -2701,7 +2701,7 @@ export class MonitorDatabase {
         );
         for (const r of tables.kv_meta) {
           const key = asStr(r.key);
-          if (!key || key.startsWith('web_auth_')) continue;
+          if (!key || key.startsWith('web_auth_') || key === 'config_updated_at') continue;
           const incVal = asStr(r.value);
           const incAt = asStr(r.updated_at, nowIso());
           const existing = getMetaStmt.get(key) as { value: string; updated_at: string } | undefined;

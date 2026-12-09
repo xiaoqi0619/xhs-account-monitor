@@ -1141,8 +1141,27 @@ async function runSelfTest(): Promise<void> {
     const cloudSyncDb = new MonitorDatabase(':memory:');
     const cloudSyncScheduler = new MonitorScheduler(cloudSyncDb, {
       ...testConfig,
-      targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/sync_uid_001',
+      targetProfileUrl: '',
+      targetRemark: '',
+      barkKey: '',
+      qqMailUser: '',
+      qqMailAuthCode: '',
+      port: 3001,
+      publicBaseUrl: 'http://198.51.100.10:3001',
+      chromeExecutablePath: '/usr/bin/google-chrome-stable',
+      headless: true,
     });
+    let localSyncCfg: AppConfig = {
+      ...testConfig,
+      targetProfileUrl: 'https://www.xiaohongshu.com/user/profile/sync_uid_001',
+      targetRemark: '本地备注名',
+      barkKey: 'sync_bark_key_12345',
+      qqMailUser: '88888@qq.com',
+      qqMailAuthCode: 'abcdefghijklmnop',
+      nightModePushEnabled: false,
+      chromeExecutablePath: 'C:\\Windows\\chrome.exe',
+      headless: false,
+    };
     const prevSyncPwd = process.env.WEB_PASSWORD;
     let cloudServer: ReturnType<typeof serve> | null = null;
 
@@ -1353,16 +1372,42 @@ async function runSelfTest(): Promise<void> {
       });
       assert.equal(badSync.ok, false, '错误密码同步必须被拒绝');
 
-      // 9.3 首次双向无损合并同步
+      // 9.3 首次双向无损合并同步（含配置一并同步 + 隔离本机浏览器路径/端口/公网地址）
       const sync1 = await executeCloudSync(localSyncDb, {
         remoteUrl,
         remotePassword: 'sync-test-password-888',
         direction: 'BOTH',
         localStorageRoot: localSyncStorage,
+        localConfig: localSyncCfg,
+        applyLocalConfig: (partial) => {
+          localSyncCfg = { ...localSyncCfg, ...partial };
+          return localSyncCfg;
+        },
       });
       assert.equal(sync1.ok, true, `首次双向合并同步应成功，实际错误: ${sync1.message}`);
       assert.equal(sync1.filesDownloaded, 1, '应从云端增量下载 1 个缺失图片');
       assert.equal(sync1.filesUploaded, 2, '应向云端增量上传 2 个本地缺失文件');
+      assert.equal(sync1.pushed?.configSynced, true, '首次同步应将本地配置一并推送至空白云端');
+
+      // 校验云端自动继承监控目标/推送/开关配置，同时严格保留 Linux 路径、端口与公网地址
+      const cloudSyncedCfg = cloudSyncScheduler.getConfig();
+      assert.equal(
+        cloudSyncedCfg.targetProfileUrl,
+        'https://www.xiaohongshu.com/user/profile/sync_uid_001',
+        '云端应自动同步本地目标链接'
+      );
+      assert.equal(cloudSyncedCfg.targetRemark, '本地备注名');
+      assert.equal(cloudSyncedCfg.barkKey, 'sync_bark_key_12345');
+      assert.equal(cloudSyncedCfg.qqMailUser, '88888@qq.com');
+      assert.equal(cloudSyncedCfg.qqMailAuthCode, 'abcdefghijklmnop');
+      assert.equal(cloudSyncedCfg.nightModePushEnabled, false);
+      assert.equal(cloudSyncedCfg.chromeExecutablePath, '/usr/bin/google-chrome-stable', '绝不能用 Windows 路径覆盖 Linux 云端 Chrome 路径');
+      assert.equal(cloudSyncedCfg.headless, true, '绝不能把云端 headless 覆盖为 false');
+      assert.equal(cloudSyncedCfg.port, 3001, '绝不能覆盖云端监听端口');
+      assert.equal(cloudSyncedCfg.publicBaseUrl, 'http://198.51.100.10:3001', '绝不能覆盖云端外部访问地址');
+      assert.equal(localSyncCfg.targetProfileUrl, 'https://www.xiaohongshu.com/user/profile/sync_uid_001', '空白云端绝不能清空本地目标链接');
+      assert.equal(localSyncCfg.chromeExecutablePath, 'C:\\Windows\\chrome.exe', '本地 Chrome 路径必须保持不变');
+      cloudSyncScheduler.pauseManual();
 
       // 校验双方均拥有全部 3 篇笔记与完整合并后的共有笔记属性
       assert.equal(localSyncDb.getAllNotes('sync_uid_001').length, 3, '本地应拥有合并后的全部 3 篇笔记');
@@ -1392,16 +1437,22 @@ async function runSelfTest(): Promise<void> {
         'LOCAL-DELETED-IMG-BYTES'
       );
 
-      // 9.4 再次执行双向合并：严格幂等（0 新增、0 更新、0 重复文件传输）
+      // 9.4 再次执行双向合并：严格幂等（0 新增、0 更新、0 重复文件传输、配置已一致）
       const sync2 = await executeCloudSync(localSyncDb, {
         remoteUrl,
         remotePassword: 'sync-test-password-888',
         direction: 'BOTH',
         localStorageRoot: localSyncStorage,
+        localConfig: localSyncCfg,
+        applyLocalConfig: (partial) => {
+          localSyncCfg = { ...localSyncCfg, ...partial };
+          return localSyncCfg;
+        },
       });
       assert.equal(sync2.ok, true);
       assert.equal(sync2.filesDownloaded, 0, '二次同步不应重复下载已有文件');
       assert.equal(sync2.filesUploaded, 0, '二次同步不应重复上传已有文件');
+      assert.ok(!sync2.pulled?.configSynced && !sync2.pushed?.configSynced, '二次同步配置已一致不应重复写入');
       assert.equal(sync2.pulled?.notesInserted, 0);
       assert.equal(sync2.pulled?.notesUpdated, 0);
       assert.equal(sync2.pulled?.recordsAdded, 0);

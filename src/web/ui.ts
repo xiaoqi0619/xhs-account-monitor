@@ -2511,7 +2511,7 @@ export function renderDashboardHtml(): string {
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_cloudSyncUrl">
                     <span>云端地址</span>
-                    <span class="info-tip" tabindex="0" data-tip="填写云端控制台地址（如 http://服务器IP:3000）；同步采用无损去重合并，保留双方全部历史笔记、原图与记录">
+                    <span class="info-tip" tabindex="0" data-tip="填写云端控制台地址（如 http://服务器IP:3000）；同步会一并整合双方历史图文、数据库记录及监控目标/推送/频率配置（自动隔离本机浏览器路径、端口与密码）">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
@@ -2534,7 +2534,7 @@ export function renderDashboardHtml(): string {
                 <div class="settings-row">
                   <span class="settings-label">
                     <span>一键合并同步</span>
-                    <span class="info-tip" tabindex="0" data-tip="双向合并会将本地历史图文推给云端并拉回云端新增内容，使两边完整一致；图片与报告仅增量传输缺失文件">
+                    <span class="info-tip" tabindex="0" data-tip="双向合并会自动把本地的目标链接、推送、频率配置与历史图文整合到云端，同时拉回云端新数据；空白一方绝不会覆盖已配置的一方">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </span>
@@ -4483,6 +4483,8 @@ export function renderDashboardHtml(): string {
           showToast(st.message || (ok ? '同步完成' : '同步失败'), ok ? 'ok' : 'danger');
           if (ok) {
             cachedNotes = [];
+            const urlEl = document.getElementById('cfg_targetProfileUrl');
+            if (urlEl) delete urlEl.dataset.loaded;
             loadOverview();
             if (activeTab === 'archive') loadArchiveNotes();
             if (activeTab === 'comparisons') loadComparisons();

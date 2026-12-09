@@ -10,6 +10,7 @@ import { runMidnightReconcileAndDailySummary } from '../engine/reconciler.ts';
 import type { MonitorScheduler } from '../engine/scheduler.ts';
 import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
 import type {
+  AppConfig,
   SyncDatabaseDump,
   SyncDirection,
   SyncProgressState,
@@ -27,8 +28,11 @@ import {
 import type { MonitorDatabase } from '../storage/database.ts';
 import {
   executeCloudSync,
+  extractSyncableConfig,
   listLocalSyncFiles,
+  mergeSyncableConfig,
   readLocalSyncFile,
+  type SyncableAppConfig,
   writeLocalSyncFile,
 } from '../storage/sync.ts';
 import {
@@ -67,6 +71,18 @@ export function createWebApp(
   const app = new Hono();
   const storageRoot = options?.storageRoot || STORAGE_ROOT;
   const photosRoot = options?.storageRoot ? path.join(options.storageRoot, 'photos') : PHOTOS_ROOT;
+
+  const applySyncedConfig = (partial: Partial<SyncableAppConfig>): AppConfig => {
+    const cleanPartial = extractSyncableConfig(partial);
+    if (options?.storageRoot) {
+      const nextCfg: AppConfig = { ...scheduler.getConfig(), ...cleanPartial };
+      scheduler.reloadConfig(nextCfg);
+      return nextCfg;
+    }
+    const updated = saveConfig(cleanPartial);
+    scheduler.reloadConfig(updated);
+    return updated;
+  };
 
   let syncState: SyncProgressState = {
     running: false,
@@ -495,21 +511,42 @@ export function createWebApp(
     return c.json(res);
   });
 
-  // 6. 本地 ⇄ 云端无损合并同步接口（数据库全表导出/合并 + 增量图片与报告文件传输）
+  // 6. 本地 ⇄ 云端无损合并同步接口（数据库全表 + 设置配置导出/合并 + 增量图片与报告文件传输）
   app.get('/api/sync/export', (c) => {
     return c.json({
       ok: true,
       dump: db.exportSyncDump(),
       files: listLocalSyncFiles(storageRoot),
+      config: extractSyncableConfig(scheduler.getConfig()),
+      configUpdatedAt: db.getMeta('config_updated_at'),
     });
   });
 
   app.post('/api/sync/merge', async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { dump?: SyncDatabaseDump } | null;
+    const body = (await c.req.json().catch(() => null)) as {
+      dump?: SyncDatabaseDump;
+      config?: Partial<SyncableAppConfig>;
+      configUpdatedAt?: string | null;
+      preferIncomingConfig?: boolean;
+    } | null;
     if (!body?.dump || typeof body.dump !== 'object' || !body.dump.tables) {
       return c.json({ ok: false, error: '无效的同步数据包' }, 400);
     }
     const stats = db.mergeSyncDump(body.dump);
+    if (body.config && typeof body.config === 'object') {
+      const cfgMerge = mergeSyncableConfig({
+        localConfig: scheduler.getConfig(),
+        remoteConfig: body.config,
+        localUpdatedAt: db.getMeta('config_updated_at'),
+        remoteUpdatedAt: body.configUpdatedAt,
+        preferIncoming: Boolean(body.preferIncomingConfig),
+      });
+      if (cfgMerge.changed) {
+        applySyncedConfig(cfgMerge.merged);
+        db.setMeta('config_updated_at', cfgMerge.effectiveUpdatedAt);
+        stats.configSynced = true;
+      }
+    }
     return c.json({
       ok: true,
       stats,
@@ -615,6 +652,8 @@ export function createWebApp(
         remotePassword: targetPwd,
         direction,
         localStorageRoot: storageRoot,
+        localConfig: scheduler.getConfig(),
+        applyLocalConfig: applySyncedConfig,
         onProgress: (msg) => {
           syncState = {
             ...syncState,
@@ -653,6 +692,7 @@ export function createWebApp(
       partial.burstExtraRecentNotes = activeCount > 0 ? Math.min(numVal, activeCount) : numVal;
     }
     const updated = saveConfig(partial);
+    db.setMeta('config_updated_at', nowIso());
     scheduler.reloadConfig(updated);
     return c.json({ ok: true, config: updated });
   });

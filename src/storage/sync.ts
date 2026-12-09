@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { STORAGE_ROOT } from '../shared/paths.ts';
 import type {
+  AppConfig,
   SyncDatabaseDump,
   SyncDirection,
   SyncFileEntry,
@@ -13,6 +14,127 @@ import type { MonitorDatabase } from './database.ts';
 
 const ALLOWED_ROOT_DIRS = ['photos', 'reports'] as const;
 const MAX_SINGLE_SYNC_FILE_BYTES = 50 * 1024 * 1024; // 50MB single-file safety cap
+
+/** 允许在本地与云端之间安全同步的配置项（严格排除本机路径、端口、公网地址、同步地址与无头标志） */
+const SYNCABLE_CONFIG_KEYS = [
+  'targetProfileUrl',
+  'targetRemark',
+  'barkKey',
+  'barkServerUrl',
+  'barkGroup',
+  'qqMailUser',
+  'qqMailAuthCode',
+  'lightCheckMinMinutes',
+  'lightCheckMaxMinutes',
+  'fullScanMinMinutes',
+  'fullScanMaxMinutes',
+  'burstMinMinutes',
+  'burstMaxMinutes',
+  'burstQuietChecksToRecover',
+  'burstExtraRecentNotes',
+  'nightModeEnabled',
+  'nightModePushEnabled',
+  'notifyOnLikeChange',
+  'likeChangeTriggersBurst',
+  'nextDaySummaryTime',
+  'pushDailyReportToBark',
+] as const;
+
+export type SyncableAppConfig = Pick<AppConfig, (typeof SYNCABLE_CONFIG_KEYS)[number]>;
+
+export function extractSyncableConfig(config: Partial<AppConfig>): Partial<SyncableAppConfig> {
+  const out: Partial<SyncableAppConfig> = {};
+  for (const key of SYNCABLE_CONFIG_KEYS) {
+    if (config[key] !== undefined) {
+      (out as Record<string, unknown>)[key] = config[key];
+    }
+  }
+  return out;
+}
+
+/**
+ * 智能合并本地与远端配置：
+ * - 空白远端绝不覆盖本地已填的监控目标或推送凭证；
+ * - 双方都已配置时，以更新时间较新（configUpdatedAt 更大）的一方为准；
+ * - 若较新一方某些推送字段为空而另一方已配置，自动保留非空值防误丢。
+ */
+export function mergeSyncableConfig(params: {
+  localConfig: AppConfig;
+  remoteConfig?: Partial<SyncableAppConfig> | null;
+  localUpdatedAt?: string | null;
+  remoteUpdatedAt?: string | null;
+  preferIncoming?: boolean;
+}): { merged: Partial<SyncableAppConfig>; changed: boolean; effectiveUpdatedAt: string } {
+  const { localConfig, remoteConfig, localUpdatedAt, remoteUpdatedAt, preferIncoming } = params;
+  const localPart = extractSyncableConfig(localConfig);
+  if (!remoteConfig || typeof remoteConfig !== 'object') {
+    return {
+      merged: localPart,
+      changed: false,
+      effectiveUpdatedAt: localUpdatedAt || nowIso(),
+    };
+  }
+  const remotePart = extractSyncableConfig(remoteConfig);
+  const localHasTarget = Boolean(String(localConfig.targetProfileUrl || '').trim());
+  const remoteHasTarget = Boolean(String(remotePart.targetProfileUrl || '').trim());
+  const localTs = String(localUpdatedAt || '');
+  const remoteTs = String(remoteUpdatedAt || '');
+
+  let remoteWins = Boolean(preferIncoming);
+  if (!preferIncoming) {
+    if (remoteHasTarget && !localHasTarget) {
+      remoteWins = true;
+    } else if (localHasTarget && !remoteHasTarget) {
+      remoteWins = false;
+    } else if (remoteTs && (!localTs || remoteTs > localTs)) {
+      remoteWins = true;
+    } else {
+      remoteWins = false;
+    }
+  } else if (!remoteHasTarget && localHasTarget) {
+    // 即使是显式推送，如果推送方完全没填目标链接，避免误把对方已有目标清空
+    remoteWins = false;
+  }
+
+  const primary = remoteWins ? remotePart : localPart;
+  const secondary = remoteWins ? localPart : remotePart;
+  const merged: Partial<SyncableAppConfig> = { ...localPart };
+
+  const nonEmptyPreserveKeys = new Set<string>([
+    'targetProfileUrl',
+    'targetRemark',
+    'barkKey',
+    'qqMailUser',
+    'qqMailAuthCode',
+  ]);
+
+  for (const key of SYNCABLE_CONFIG_KEYS) {
+    const pVal = primary[key];
+    const sVal = secondary[key];
+    if (nonEmptyPreserveKeys.has(key)) {
+      const pStr = String(pVal ?? '').trim();
+      const sStr = String(sVal ?? '').trim();
+      (merged as Record<string, unknown>)[key] = pStr || sStr;
+    } else if (pVal !== undefined) {
+      (merged as Record<string, unknown>)[key] = pVal;
+    } else if (sVal !== undefined) {
+      (merged as Record<string, unknown>)[key] = sVal;
+    }
+  }
+
+  let changed = false;
+  for (const key of SYNCABLE_CONFIG_KEYS) {
+    if (merged[key] !== localPart[key]) {
+      changed = true;
+      break;
+    }
+  }
+
+  const effectiveUpdatedAt =
+    remoteTs && (!localTs || remoteTs > localTs) ? remoteTs : localTs || nowIso();
+
+  return { merged, changed, effectiveUpdatedAt };
+}
 
 export function normalizeSyncRelPath(rawRelPath: string): string | null {
   const cleaned = String(rawRelPath || '')
@@ -139,12 +261,13 @@ function diffMissingFiles(source: SyncFileEntry[], target: SyncFileEntry[]): Syn
 
 function formatMergeStatsShort(label: string, s: SyncMergeStats): string {
   const parts: string[] = [];
+  if (s.configSynced) parts.push('配置已同步');
   if (s.notesInserted > 0) parts.push(`新增笔记 ${s.notesInserted}`);
   if (s.notesUpdated > 0) parts.push(`更新笔记 ${s.notesUpdated}`);
   if (s.commentsInserted > 0) parts.push(`新增评论 ${s.commentsInserted}`);
   if (s.commentsUpdated > 0) parts.push(`更新评论 ${s.commentsUpdated}`);
   if (s.recordsAdded > 0) parts.push(`新增记录 ${s.recordsAdded}`);
-  return parts.length > 0 ? `${label}（${parts.join('、')}）` : `${label}（数据已最新）`;
+  return parts.length > 0 ? `${label}（${parts.join('、')}）` : `${label}（数据与配置已一致）`;
 }
 
 interface CloudSyncOptions {
@@ -152,6 +275,8 @@ interface CloudSyncOptions {
   remotePassword?: string;
   direction: SyncDirection;
   localStorageRoot?: string;
+  localConfig?: AppConfig;
+  applyLocalConfig?: (partial: Partial<SyncableAppConfig>) => AppConfig;
   onProgress?: (msg: string) => void;
 }
 
@@ -261,10 +386,11 @@ export async function executeCloudSync(
     let pushedStats: SyncMergeStats | undefined;
     let filesDownloaded = 0;
     let filesUploaded = 0;
+    let currentLocalConfig = options.localConfig;
 
     // 2. PULL（云端 → 本地）
     if (options.direction === 'PULL' || options.direction === 'BOTH') {
-      emit('正在拉取云端数据库与文件清单...');
+      emit('正在拉取云端数据库、配置与文件清单...');
       const expRes = await fetch(`${baseUrl}/api/sync/export`, {
         headers: buildHeaders(),
         signal: AbortSignal.timeout(60_000),
@@ -296,10 +422,28 @@ export async function executeCloudSync(
         ok: boolean;
         dump: SyncDatabaseDump;
         files: SyncFileEntry[];
+        config?: Partial<SyncableAppConfig>;
+        configUpdatedAt?: string | null;
       };
 
-      emit('正在无损合并云端数据库到本地...');
+      emit('正在无损合并云端数据库与配置到本地...');
       pulledStats = db.mergeSyncDump(expJson.dump);
+
+      if (currentLocalConfig && expJson.config && options.applyLocalConfig) {
+        const localCfgTs = db.getMeta('config_updated_at');
+        const cfgMerge = mergeSyncableConfig({
+          localConfig: currentLocalConfig,
+          remoteConfig: expJson.config,
+          localUpdatedAt: localCfgTs,
+          remoteUpdatedAt: expJson.configUpdatedAt,
+          preferIncoming: options.direction === 'PULL',
+        });
+        if (cfgMerge.changed) {
+          currentLocalConfig = options.applyLocalConfig(cfgMerge.merged);
+          db.setMeta('config_updated_at', cfgMerge.effectiveUpdatedAt);
+          pulledStats.configSynced = true;
+        }
+      }
 
       const localFiles = listLocalSyncFiles(storageRoot);
       const toDownload = diffMissingFiles(expJson.files || [], localFiles);
@@ -326,12 +470,21 @@ export async function executeCloudSync(
 
     // 3. PUSH（本地 → 云端）
     if (options.direction === 'PUSH' || options.direction === 'BOTH') {
-      emit('正在打包本地数据库并推送合并至云端...');
+      emit('正在打包本地数据库与配置并推送合并至云端...');
       const localDump = db.exportSyncDump();
+      const localSyncableCfg = currentLocalConfig
+        ? extractSyncableConfig(currentLocalConfig)
+        : undefined;
+      const localCfgUpdatedAt = db.getMeta('config_updated_at') || nowIso();
       const mergeRes = await fetch(`${baseUrl}/api/sync/merge`, {
         method: 'POST',
         headers: buildHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ dump: localDump }),
+        body: JSON.stringify({
+          dump: localDump,
+          config: localSyncableCfg,
+          configUpdatedAt: localCfgUpdatedAt,
+          preferIncomingConfig: options.direction === 'PUSH',
+        }),
         signal: AbortSignal.timeout(60_000),
       });
       if (mergeRes.status === 404) {

@@ -665,6 +665,7 @@ export interface SyncMergeStats {
   commentsInserted: number;
   commentsUpdated: number;
   recordsAdded: number;
+  configSynced?: boolean;
 }
 
 export interface SyncRunResult {
