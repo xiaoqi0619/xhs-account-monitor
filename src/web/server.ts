@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
+import {
+  buildMonthlyReviewCalendar,
+  buildMultiDayProfileAnalytics,
+  hasDailyReportActivity,
+} from '../engine/analytics.ts';
+import { runMidnightReconcileAndDailySummary } from '../engine/reconciler.ts';
 import type { MonitorScheduler } from '../engine/scheduler.ts';
 import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
 import type { SyncDatabaseDump, SyncDirection, SyncProgressState } from '../shared/types.ts';
@@ -280,34 +286,91 @@ export function createWebApp(
     return c.json({ ok: true, records });
   });
 
-  // 4. 次日0点汇总与时间对照报告 API
-  app.get('/api/daily-report', (c) => {
-    const dateKey = c.req.query('date') || getYesterdayDateKey();
+  // 4. 每日复盘日历、单日复盘详情、一键推送与多日画像 API
+  app.get('/api/daily-report/calendar', (c) => {
+    const monthKey = c.req.query('month') || undefined;
     const activeUserId = getActiveUserId();
-    const report = activeUserId ? db.getDailyReport(dateKey, activeUserId) : null;
+    const calendar = buildMonthlyReviewCalendar(db, activeUserId, monthKey);
+    return c.json({ ok: true, calendar });
+  });
+
+  app.get('/api/analytics/profile', (c) => {
+    const range = c.req.query('range') || '7d';
+    const activeUserId = getActiveUserId();
+    const analytics = buildMultiDayProfileAnalytics(db, activeUserId, range);
+    return c.json({ ok: true, analytics });
+  });
+
+  app.get('/api/daily-report', (c) => {
+    const todayKey = getLocalDateKey();
+    const yesterdayKey = getYesterdayDateKey();
+    const dateKey = c.req.query('date') || todayKey;
+    const activeUserId = getActiveUserId();
+
+    let report = activeUserId ? db.getDailyReport(dateKey, activeUserId) : null;
+    if (activeUserId && dateKey <= todayKey) {
+      const shouldAutoBuild =
+        dateKey === todayKey ||
+        (!report &&
+          (db.countPatrolRunsForDate(dateKey, activeUserId) > 0 ||
+            db.getEventsForDate(dateKey, activeUserId).length > 0 ||
+            Boolean(db.getProfileDayBounds(activeUserId, dateKey).first)));
+      if (shouldAutoBuild) {
+        const computed = runMidnightReconcileAndDailySummary(db, scheduler.getConfig(), dateKey, {
+          isNextDayVerified: false,
+          emitPushEvent: false,
+        });
+        report = computed.report;
+      }
+    }
+
+    if (report && (!report.activityTimeline || report.hasActivity === undefined)) {
+      const dayEvents = activeUserId ? db.getEventsForDate(dateKey, activeUserId) : [];
+      report = {
+        ...report,
+        hasActivity: hasDailyReportActivity(report),
+        activityTimeline:
+          report.activityTimeline ||
+          dayEvents
+            .filter((ev) => ev.isActivity)
+            .slice(-80)
+            .reverse()
+            .map((ev) => ({
+              createdAt: ev.createdAt,
+              eventType: ev.eventType,
+              title: ev.title,
+              body: ev.body,
+              noteId: ev.noteId || null,
+              level: ev.level,
+            })),
+      };
+    }
+
     const availableDates = activeUserId ? db.listDailyReportDates(activeUserId) : [];
     const reconciliations = activeUserId ? db.getTimeReconciliations(dateKey, activeUserId) : [];
     return c.json({
       ok: true,
       dateKey,
-      todayKey: getLocalDateKey(),
-      yesterdayKey: getYesterdayDateKey(),
+      todayKey,
+      yesterdayKey,
+      hasActivity: hasDailyReportActivity(report),
       report,
       reconciliations,
       availableDates,
     });
   });
 
-  // 手动触发某天汇总与时间对照
+  // 手动触发某天复盘与时间对照（存入本地库，不重复触发自动推送）
   app.post('/api/daily-report/generate', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       dateKey?: string;
       refreshOnline?: boolean;
     };
-    const targetDate = body.dateKey || getYesterdayDateKey();
+    const targetDate = body.dateKey || getLocalDateKey();
     const res = await scheduler.triggerReconcileForDate(
       targetDate,
-      Boolean(body.refreshOnline)
+      Boolean(body.refreshOnline),
+      { emitPushEvent: false }
     );
     return c.json(res);
   });
@@ -533,7 +596,21 @@ export function createWebApp(
   });
 
   app.post('/api/config', async (c) => {
-    const partial = await c.req.json();
+    const partial = (await c.req.json()) as Record<string, unknown>;
+    if (
+      partial &&
+      partial.burstExtraRecentNotes !== undefined &&
+      partial.burstExtraRecentNotes !== null &&
+      partial.burstExtraRecentNotes !== ''
+    ) {
+      const uid =
+        extractUserIdFromProfileUrl(String(partial.targetProfileUrl || '')) || getActiveUserId();
+      const activeCount = uid
+        ? db.getAllNotes(uid).filter((n) => n.status !== 'DELETED').length
+        : 0;
+      const numVal = Math.max(0, Math.floor(Number(partial.burstExtraRecentNotes) || 0));
+      partial.burstExtraRecentNotes = activeCount > 0 ? Math.min(numVal, activeCount) : numVal;
+    }
     const updated = saveConfig(partial);
     scheduler.reloadConfig(updated);
     return c.json({ ok: true, config: updated });

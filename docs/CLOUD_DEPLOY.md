@@ -33,11 +33,16 @@
 点击云控制台右上角的 **「登录」**（Web 终端 / OrcaTerm），或用本地终端 `ssh ubuntu@<你的服务器公网IP>` 登录后执行：
 
 ```bash
-git clone https://github.com/<你的用户名>/<你的仓库名>.git ~/xhs-account-monitor
+git clone https://github.com/xiaoqi0619/xhs-account-monitor.git ~/xhs-account-monitor
 cd ~/xhs-account-monitor
 ```
 
-> 若你的仓库目前是私有仓库，或希望直接从本机上传代码，也可以使用 SFTP 工具（如 FinalShell / WinSCP）直接将项目文件夹上传到服务器 `~/xhs-account-monitor`（无需上传 `node_modules/`）。
+> **国内机房直连 GitHub 超时或报 `GnuTLS recv error (-110)` 时**，改用国内加速镜像秒下：
+> ```bash
+> git clone --depth=1 https://ghfast.top/https://github.com/xiaoqi0619/xhs-account-monitor.git ~/xhs-account-monitor
+> cd ~/xhs-account-monitor
+> ```
+> 若为私有仓库，也可使用 SFTP 工具（如 FinalShell / WinSCP）直接上传项目目录到 `~/xhs-account-monitor`（无需上传 `node_modules/`）。
 
 ### 第 3 步：运行一键部署脚本
 
@@ -62,7 +67,7 @@ bash deploy/install-ubuntu.sh
 
 ```bash
 # 1. 拉取代码并进入目录
-git clone https://github.com/<你的用户名>/<你的仓库名>.git ~/xhs-account-monitor
+git clone https://github.com/xiaoqi0619/xhs-account-monitor.git ~/xhs-account-monitor
 cd ~/xhs-account-monitor
 
 # 2. 创建私有环境变量文件
@@ -163,5 +168,6 @@ docker compose logs -f --tail=100
 
 ### 安全提醒
 
-- **务必设置 `WEB_PASSWORD`**：公网裸 IP 随时可能被扫描器探测，设置密码后接口与静态备份图片均受登录态 Cookie 保护，且自带每 IP 10 分钟内 10 次失败自动锁定保护。
+- **务必设置强密码 (`WEB_PASSWORD`)**：公网裸 IP 随时可能被扫描器探测，建议设置 10 位以上字母+数字密码；接口与静态备份图片均受 HttpOnly 登录态保护，且自带每 IP 10 分钟内错 10 次自动锁定。
+- **不要本地和云端同时挂同一个小号**：云端 24 小时挂机后关闭本地监控窗口，避免同一小号在两地 IP 同时访问触发风控；想把云端新图文同步回本地时，打开本地控制台点一下「双向合并」或「云端 → 本地」即可。
 - **切勿提交 `.env`**：`.env` 已被 `.gitignore` 忽略，包含你的公网密码与部署信息，请仅保存在服务器本地。

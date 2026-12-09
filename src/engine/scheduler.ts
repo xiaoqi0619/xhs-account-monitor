@@ -10,10 +10,12 @@ import type {
 } from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
+  extractXhsImageKey,
   getLocalDateKey,
   getWebAuthPassword,
   getYesterdayDateKey,
   isHeadlessServerEnv,
+  isInNightModeWindow,
   loadConfig,
   nowIso,
   resolveDashboardBaseUrl,
@@ -26,6 +28,22 @@ import {
   runMidnightReconcileAndDailySummary,
 } from './reconciler.ts';
 
+/**
+ * 夜间模式（00:00–07:00）下是否静默不发监控消息推送：
+ * 仅在夜间模式开启、当前处于 00:00–07:00 时段、且用户关闭了「夜间模式消息推送」时返回 true；
+ * 静默期间依然照常监控、升级全量、触发高频并完整写入本地库。
+ */
+export function shouldSuppressMonitorPushInNightMode(
+  config: Pick<AppConfig, 'nightModeEnabled' | 'nightModePushEnabled'>,
+  now: Date = new Date()
+): boolean {
+  return (
+    config.nightModeEnabled !== false &&
+    config.nightModePushEnabled === false &&
+    isInNightModeWindow(now)
+  );
+}
+
 export class MonitorScheduler {
   private config: AppConfig;
   private db: MonitorDatabase;
@@ -33,7 +51,7 @@ export class MonitorScheduler {
   private notifier: NotificationHub;
 
   private mode: SchedulerMode = 'IDLE';
-  private previousModeBeforeRun: 'NORMAL' | 'BURST' = 'NORMAL';
+  private previousModeBeforeRun: 'NORMAL' | 'NIGHT' | 'BURST' = 'NORMAL';
   private burstRemaining = 0;
   private isRunningNow = false;
   private progressText = '等待启动...';
@@ -69,6 +87,14 @@ export class MonitorScheduler {
     );
   }
 
+  private isNightModeActive(now: Date = new Date()): boolean {
+    return this.config.nightModeEnabled !== false && isInNightModeWindow(now);
+  }
+
+  private getQuietBaseMode(now: Date = new Date()): 'NORMAL' | 'NIGHT' {
+    return this.isNightModeActive(now) ? 'NIGHT' : 'NORMAL';
+  }
+
   getConfig(): AppConfig {
     return this.config;
   }
@@ -84,7 +110,8 @@ export class MonitorScheduler {
       this.config.fullScanMinMinutes !== newConfig.fullScanMinMinutes ||
       this.config.fullScanMaxMinutes !== newConfig.fullScanMaxMinutes ||
       this.config.burstMinMinutes !== newConfig.burstMinMinutes ||
-      this.config.burstMaxMinutes !== newConfig.burstMaxMinutes;
+      this.config.burstMaxMinutes !== newConfig.burstMaxMinutes ||
+      this.config.nightModeEnabled !== newConfig.nightModeEnabled;
     this.config = newConfig;
     this.collector.updateConfig(newConfig);
     this.notifier = new NotificationHub(newConfig);
@@ -109,7 +136,7 @@ export class MonitorScheduler {
       this.start();
     } else if (targetSwitched) {
       // 切换监控目标账号：彻底清空上一个账号的调度高频状态与变更缓存，互不影响
-      this.previousModeBeforeRun = 'NORMAL';
+      this.previousModeBeforeRun = this.getQuietBaseMode();
       this.burstRemaining = 0;
       this.recentChangedNoteIds = [];
       this.nextFullScanAtMs = null;
@@ -119,15 +146,18 @@ export class MonitorScheduler {
         this.pendingTargetSwitch = true;
         this.progressText = '已切换目标账号，等待当前检查结束后立即开始新账号监控...';
       } else {
-        this.mode = 'NORMAL';
+        this.mode = this.getQuietBaseMode();
         this.progressText = '已切换目标账号，即将开始采集...';
         this.scheduleNext(1500);
       }
     } else if (
       intervalChanged &&
       !this.isRunningNow &&
-      (this.mode === 'NORMAL' || this.mode === 'BURST')
+      (this.mode === 'NORMAL' || this.mode === 'NIGHT' || this.mode === 'BURST')
     ) {
+      if (this.mode !== 'BURST') {
+        this.mode = this.getQuietBaseMode();
+      }
       this.nextFullScanAtMs = this.computeNextFullScanMs();
       this.scheduleNext();
     }
@@ -165,7 +195,7 @@ export class MonitorScheduler {
         if (
           !this.isRunningNow &&
           this.nextRunAt &&
-          (this.mode === 'NORMAL' || this.mode === 'BURST') &&
+          (this.mode === 'NORMAL' || this.mode === 'NIGHT' || this.mode === 'BURST') &&
           Date.now() >= new Date(this.nextRunAt).getTime()
         ) {
           void this.runOnce(this.nextRunKind || undefined);
@@ -182,7 +212,7 @@ export class MonitorScheduler {
       return;
     }
 
-    this.mode = 'NORMAL';
+    this.mode = this.getQuietBaseMode();
     this.progressText = '准备就绪，即将开始检查...';
     const targetUid = this.getTargetUid();
     const lastFull = targetUid ? this.db.getMeta(`last_full_audit_at:${targetUid}`) : null;
@@ -235,7 +265,7 @@ export class MonitorScheduler {
       this.mode = 'IDLE';
       return;
     }
-    this.mode = this.burstRemaining > 0 ? 'BURST' : 'NORMAL';
+    this.mode = this.burstRemaining > 0 ? 'BURST' : this.getQuietBaseMode();
     this.lastError = null;
     this.progressText = '已恢复监控，即将开始检查...';
     this.scheduleNext(1000);
@@ -364,11 +394,14 @@ export class MonitorScheduler {
 
     if (overrideMs !== undefined) {
       delayMs = overrideMs;
-      kind = needBaseline
-        ? 'BASELINE'
-        : this.mode === 'BURST'
-        ? 'BURST_CHECK'
-        : 'PROFILE_LIGHT';
+      if (needBaseline) {
+        kind = 'BASELINE';
+      } else if (this.mode === 'BURST') {
+        kind = 'BURST_CHECK';
+      } else {
+        this.mode = this.getQuietBaseMode();
+        kind = this.mode === 'NIGHT' ? 'NIGHT_PROFILE' : 'PROFILE_LIGHT';
+      }
     } else if (needBaseline) {
       delayMs = 1500;
       kind = 'BASELINE';
@@ -376,22 +409,47 @@ export class MonitorScheduler {
       delayMs = this.randomRangeMinutesMs(this.config.burstMinMinutes, this.config.burstMaxMinutes);
       kind = 'BURST_CHECK';
     } else {
-      const nowMs = Date.now();
-      if (!this.nextFullScanAtMs) {
-        this.nextFullScanAtMs = this.computeNextFullScanMs();
-      }
-      const lightDelayMs = this.randomRangeMinutesMs(
-        this.config.lightCheckMinMinutes,
-        this.config.lightCheckMaxMinutes
-      );
-      const lightTargetMs = nowMs + lightDelayMs;
-      // 若距离下一次全量检查已到点或不足 2 分钟，直接安排全量全部笔记检查，避免连跑两轮
-      if (this.nextFullScanAtMs <= lightTargetMs + 120_000) {
-        delayMs = Math.max(2000, this.nextFullScanAtMs - nowMs);
-        kind = 'FULL_SCAN';
+      const now = new Date();
+      const nowMs = now.getTime();
+      this.mode = this.getQuietBaseMode(now);
+
+      if (this.mode === 'NIGHT') {
+        // 夜间模式（00:00–07:00）：每小时只检查主页数据；若跨过早 07:00 则在 07:01–07:04 平滑恢复白天监控
+        const jitterMs =
+          Math.floor(Math.random() * Math.max(0, this.config.randomJitterSeconds)) * 1000;
+        const oneHourDelayMs = 60 * 60_000 + jitterMs;
+        const sevenAm = new Date(now);
+        sevenAm.setHours(7, 0, 0, 0);
+        const sevenAmMs = sevenAm.getTime();
+        if (sevenAmMs > nowMs && nowMs + oneHourDelayMs >= sevenAmMs) {
+          const wakeJitterMs = (60 + Math.floor(Math.random() * 180)) * 1000;
+          delayMs = Math.max(2000, sevenAmMs - nowMs + wakeJitterMs);
+          kind = 'PROFILE_LIGHT';
+        } else {
+          delayMs = oneHourDelayMs;
+          kind = 'NIGHT_PROFILE';
+        }
       } else {
-        delayMs = lightDelayMs;
-        kind = 'PROFILE_LIGHT';
+        if (!this.nextFullScanAtMs) {
+          this.nextFullScanAtMs = this.computeNextFullScanMs();
+        }
+        const lightDelayMs = this.randomRangeMinutesMs(
+          this.config.lightCheckMinMinutes,
+          this.config.lightCheckMaxMinutes
+        );
+        const lightTargetMs = nowMs + lightDelayMs;
+        // 若下一次计划时间已进入 00:00–07:00 夜间时段，自动转为夜间主页监控，不再安排白天全量扫
+        if (this.isNightModeActive(new Date(lightTargetMs))) {
+          delayMs = lightDelayMs;
+          kind = 'NIGHT_PROFILE';
+        } else if (this.nextFullScanAtMs <= lightTargetMs + 120_000) {
+          // 若距离下一次全量检查已到点或不足 2 分钟，直接安排全量全部笔记检查，避免连跑两轮
+          delayMs = Math.max(2000, this.nextFullScanAtMs - nowMs);
+          kind = this.isNightModeActive(new Date(nowMs + delayMs)) ? 'NIGHT_PROFILE' : 'FULL_SCAN';
+        } else {
+          delayMs = lightDelayMs;
+          kind = 'PROFILE_LIGHT';
+        }
       }
     }
 
@@ -428,7 +486,7 @@ export class MonitorScheduler {
     this.nextRunAt = null;
     this.nextRunKind = null;
     this.nextRunDelayMs = null;
-    if (this.mode === 'BURST' || this.mode === 'NORMAL') {
+    if (this.mode === 'BURST' || this.mode === 'NORMAL' || this.mode === 'NIGHT') {
       this.previousModeBeforeRun = this.mode;
     }
     this.mode = 'RUNNING';
@@ -446,6 +504,8 @@ export class MonitorScheduler {
           ? 'BASELINE'
           : this.previousModeBeforeRun === 'BURST'
           ? 'BURST_CHECK'
+          : this.isNightModeActive()
+          ? 'NIGHT_PROFILE'
           : 'PROFILE_LIGHT');
 
       const storedActiveNotes = targetUid
@@ -467,6 +527,19 @@ export class MonitorScheduler {
         .map((n) => n.noteId);
 
       const latestProf = targetUid ? this.db.getLatestProfile(targetUid) : null;
+      const latestAvatar = targetUid ? this.db.getLatestAvatarRecord(targetUid) : null;
+      const knownProfileSummary = latestProf
+        ? {
+            nickname: latestProf.nickname,
+            gender: latestProf.gender,
+            desc: latestProf.desc,
+            avatarKey: latestAvatar?.avatarKey || extractXhsImageKey(latestProf.avatar),
+            ipLocation: latestProf.ipLocation,
+            followsNum: latestProf.followsNum,
+            fansNum: latestProf.fansNum,
+            interactionNum: latestProf.interactionNum,
+          }
+        : null;
 
       const mergedPriorityIds = Array.from(
         new Set([
@@ -484,6 +557,8 @@ export class MonitorScheduler {
           ? '正在检查全部笔记详情与评论...'
           : collectMode === 'BURST_CHECK'
           ? '高频监控：正在检查主页、变动帖与最新笔记...'
+          : collectMode === 'NIGHT_PROFILE'
+          ? '夜间模式：正在检查主页数据...'
           : collectMode === 'MIDNIGHT_RECONCILE'
           ? '正在核对昨天发布内容的精确时间...'
           : '正在检查主页动态...';
@@ -493,6 +568,7 @@ export class MonitorScheduler {
         knownActiveNoteIds: knownNotes,
         knownNoteSnapshots,
         knownProfileInteractionNum: latestProf ? latestProf.interactionNum : null,
+        knownProfileSummary,
         priorityInspectNoteIds: mergedPriorityIds,
         burstExtraRecentNotesCount: this.config.burstExtraRecentNotes,
         knownUserRedIds: this.db.getAllCachedUserRedIds(),
@@ -530,7 +606,9 @@ export class MonitorScheduler {
           createdAt: nowIso(),
         });
         appendEventLogFile(getLocalDateKey(), alertEv as unknown as Record<string, unknown>);
-        await this.notifier.notifyEvents([alertEv], this.db);
+        if (!shouldSuppressMonitorPushInNightMode(this.config)) {
+          await this.notifier.notifyEvents([alertEv], this.db);
+        }
         return { ok: false, message: this.lastError };
       }
 
@@ -563,14 +641,16 @@ export class MonitorScheduler {
       const summary = await processCollectResult(collectRes, this.db, this.config);
       const resolvedUid = collectRes.profile?.userId || targetUid || '';
 
-      if (collectMode === 'BASELINE' || collectMode === 'FULL_SCAN') {
+      if (collectMode === 'BASELINE' || collectMode === 'FULL_SCAN' || collectRes.escalatedToFull) {
         if (resolvedUid) {
           this.db.setMeta(`last_full_audit_at:${resolvedUid}`, nowIso());
         }
         this.nextFullScanAtMs = this.computeNextFullScanMs();
       }
 
-      await this.notifier.notifyEvents(summary.events, this.db);
+      if (!shouldSuppressMonitorPushInNightMode(this.config)) {
+        await this.notifier.notifyEvents(summary.events, this.db);
+      }
 
       this.totalRuns++;
       this.lastSuccessAt = nowIso();
@@ -587,10 +667,13 @@ export class MonitorScheduler {
         startedAt,
       });
 
-      // 三态分层调度：发现有效变动切入高频追踪（连续 2 轮无新动静恢复常态）
+      // 分层调度：发现有效变动（或夜间主页数据变动并已升级全量检查）切入高频追踪，连续 N 轮无新动静恢复常态/夜间模式
       const burstEvents = summary.events.filter((e) => e.triggersBurst);
-      if (burstEvents.length > 0) {
-        const hitNoteIds = burstEvents
+      const nightDataChanged =
+        collectMode === 'NIGHT_PROFILE' &&
+        (Boolean(collectRes.escalatedToFull) || summary.events.some((e) => e.isActivity));
+      if (burstEvents.length > 0 || nightDataChanged) {
+        const hitNoteIds = (burstEvents.length > 0 ? burstEvents : summary.events)
           .map((e) => e.noteId)
           .filter(
             (id): id is string =>
@@ -610,14 +693,14 @@ export class MonitorScheduler {
         if (this.burstRemaining > 0) {
           this.mode = 'BURST';
         } else {
-          this.mode = 'NORMAL';
+          this.mode = this.getQuietBaseMode();
           this.recentChangedNoteIds = [];
-          if (!this.nextFullScanAtMs || this.nextFullScanAtMs < Date.now()) {
+          if (this.mode === 'NORMAL' && (!this.nextFullScanAtMs || this.nextFullScanAtMs < Date.now())) {
             this.nextFullScanAtMs = this.computeNextFullScanMs();
           }
         }
       } else {
-        this.mode = 'NORMAL';
+        this.mode = this.getQuietBaseMode();
       }
 
       const modeDesc =
@@ -625,6 +708,10 @@ export class MonitorScheduler {
           ? '全部笔记检查'
           : collectMode === 'BURST_CHECK'
           ? `高频监控（剩余 ${this.burstRemaining} 轮）`
+          : collectMode === 'NIGHT_PROFILE'
+          ? collectRes.escalatedToFull
+            ? '夜间变动全量检查'
+            : '夜间主页监控'
           : '主页检查';
       this.progressText = summary.isBaselineRun
         ? `首次备份完成：共保存 ${summary.notesProcessed} 篇笔记、${summary.commentsProcessed} 条评论`
@@ -644,7 +731,7 @@ export class MonitorScheduler {
       this.isRunningNow = false;
       if (this.pendingTargetSwitch && this.config.targetProfileUrl) {
         this.pendingTargetSwitch = false;
-        this.mode = 'NORMAL';
+        this.mode = this.getQuietBaseMode();
         this.scheduleNext(1500);
       }
     }
@@ -683,18 +770,19 @@ export class MonitorScheduler {
       return;
     }
 
-    await this.triggerReconcileForDate(yesterdayKey, true);
+    await this.triggerReconcileForDate(yesterdayKey, true, { emitPushEvent: true });
   }
 
   /**
-   * 触发指定日期的汇总与时间对照（支持先联网刷新小红书「昨天 HH:mm」精确时间）
+   * 触发指定日期的复盘与时间对照（支持先联网刷新小红书「昨天 HH:mm」精确时间）
    */
   async triggerReconcileForDate(
     targetDateKey: string,
-    refreshOnlineFirst = true
+    refreshOnlineFirst = true,
+    opts?: { emitPushEvent?: boolean }
   ): Promise<{ ok: boolean; report?: DailyAnalyticsReport; message: string }> {
     if (this.reconcilingLock) {
-      return { ok: false, message: '正在执行次日时间对照与汇总，请稍候' };
+      return { ok: false, message: '正在执行复盘与时间对照，请稍候' };
     }
     this.reconcilingLock = true;
 
@@ -716,18 +804,21 @@ export class MonitorScheduler {
       }
 
       const isNextDay = getLocalDateKey() > targetDateKey;
+      const emitPushEvent = opts?.emitPushEvent ?? true;
       const { report, events } = runMidnightReconcileAndDailySummary(
         this.db,
         this.config,
         targetDateKey,
-        { isNextDayVerified: isNextDay }
+        { isNextDayVerified: isNextDay, emitPushEvent }
       );
 
-      await this.notifier.notifyEvents(events, this.db);
+      if (emitPushEvent && events.length > 0) {
+        await this.notifier.notifyEvents(events, this.db);
+      }
       return {
         ok: true,
         report,
-        message: `${targetDateKey} 汇总与时间对照已完成（报告已保存至 ${report.markdownReportPath}）`,
+        message: `${targetDateKey} 每日复盘已更新并存入本地库`,
       };
     } catch (err) {
       return {

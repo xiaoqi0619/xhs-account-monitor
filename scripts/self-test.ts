@@ -9,9 +9,19 @@ import {
   selectNewCommentUsersForRedId,
   selectNotesToInspect,
 } from '../src/collector/xhs-collector.ts';
+import {
+  buildMonthlyReviewCalendar,
+  buildMultiDayProfileAnalytics,
+} from '../src/engine/analytics.ts';
 import { processCollectResult } from '../src/engine/diff-engine.ts';
-import { runMidnightReconcileAndDailySummary } from '../src/engine/reconciler.ts';
-import { MonitorScheduler } from '../src/engine/scheduler.ts';
+import {
+  formatDailyReviewPushPayload,
+  runMidnightReconcileAndDailySummary,
+} from '../src/engine/reconciler.ts';
+import {
+  MonitorScheduler,
+  shouldSuppressMonitorPushInNightMode,
+} from '../src/engine/scheduler.ts';
 import { NotificationHub } from '../src/notify/index.ts';
 import { buildQqMailMimeMessage, QqMailNotifier } from '../src/notify/qq-mail.ts';
 import { LOGS_DIR, NOTE_PHOTOS_DIR, REPORTS_DIR } from '../src/shared/paths.ts';
@@ -19,8 +29,11 @@ import type { AppConfig, CollectResult } from '../src/shared/types.ts';
 import {
   DEFAULT_CONFIG,
   detectChromePath,
+  extractXhsImageKey,
+  isInNightModeWindow,
   normalizeQqMailAddress,
   normalizeQqMailAuthCode,
+  resolveBurstExtraRecentNotes,
   resolveDashboardBaseUrl,
 } from '../src/shared/utils.ts';
 import { MonitorDatabase } from '../src/storage/database.ts';
@@ -548,6 +561,16 @@ async function runSelfTest(): Promise<void> {
       htmlBody.includes('cfg_lightCheckMinMinutes') &&
         htmlBody.includes('cfg_fullScanMinMinutes') &&
         htmlBody.includes('cfg_burstExtraRecentNotes') &&
+        htmlBody.includes('cfg_nightModeEnabled') &&
+        htmlBody.includes('cfg_nightModePushEnabled') &&
+        htmlBody.includes('cfg_pushDailyReportToBark') &&
+        htmlBody.includes('reviewCalendarGrid') &&
+        htmlBody.includes('review-sub-profile') &&
+        htmlBody.includes('profileTopCommentersTbody') &&
+        htmlBody.includes('resetBurstExtraAutoBtn') &&
+        htmlBody.includes('togglePasswordVisibility') &&
+        htmlBody.includes('password-eye-btn') &&
+        htmlBody.includes('NIGHT_PROFILE') &&
         htmlBody.includes('cfg_qqMailUser') &&
         htmlBody.includes('cfg_qqMailAuthCode') &&
         htmlBody.includes('cfg_publicBaseUrl') &&
@@ -576,6 +599,12 @@ async function runSelfTest(): Promise<void> {
       !htmlBody.includes('cfg_timeDiffReviewThresholdMinutes'),
       '设置页应已移除时间提醒阈值选项'
     );
+    assert.ok(
+      !htmlBody.includes('pushDailyReportBtn') && !htmlBody.includes('cfg_skipPushQuietDailyReport'),
+      '已移除手动推送复盘按钮与冗余的无动静二级开关'
+    );
+    assert.equal(DEFAULT_CONFIG.nightModePushEnabled, true, '夜间模式消息推送应默认开启');
+    assert.equal(DEFAULT_CONFIG.pushDailyReportToBark, true, '每日复盘推送应默认开启');
     assert.equal(DEFAULT_CONFIG.fetchCommentUserRedId, true, '新评论者查小红书号应保持默认开启');
     assert.equal(DEFAULT_CONFIG.timeDiffReviewThresholdMinutes, 40, '时间提醒阈值应保持默认 40 分钟');
     assert.ok(!htmlBody.includes('cfg_maxNotesInspectPerRun'), '设置页应已删除单次监控笔记篇数限制');
@@ -1013,6 +1042,7 @@ async function runSelfTest(): Promise<void> {
       const rLoginPage = await app.request('/login');
       assert.equal(rLoginPage.status, 200);
       const loginHtml = await rLoginPage.text();
+      assert.ok(loginHtml.includes('togglePwdBtn'), '公网密码登录页应包含小眼睛密码显示切换按钮');
       const loginScript = loginHtml.match(/<script>([\s\S]*?)<\/script>/);
       assert.ok(loginScript && loginScript[1], '登录页应包含内联提交脚本');
       new vm.Script(loginScript[1]);
@@ -1367,8 +1397,285 @@ async function runSelfTest(): Promise<void> {
     }
     console.log('✓ [通过] 9. 本地 ⇄ 云端一键无损合并同步（真实 HTTP 鉴权、全表去重、增量图文与二次幂等校验）');
 
+    // ------------------------------------------------------------------
+    // 测试 10：夜间模式（00:00–07:00）主页监控与变动升级全量 + 高频额外篇数自动一半与上限约束
+    // ------------------------------------------------------------------
+    // 10.1 高频额外检查最新篇数动态一半与上限约束
+    assert.equal(resolveBurstExtraRecentNotes(null, 15), 8, '15 篇现存笔记默认一半应向上取整为 8 篇');
+    assert.equal(resolveBurstExtraRecentNotes(null, 14), 7, '14 篇现存笔记默认一半应为 7 篇');
+    assert.equal(resolveBurstExtraRecentNotes(null, 1), 1, '1 篇现存笔记默认一半应为 1 篇');
+    assert.equal(resolveBurstExtraRecentNotes(null, 0), 0, '0 篇现存笔记应为 0 篇');
+    assert.equal(resolveBurstExtraRecentNotes(5, 15), 5, '手动设为 5 篇（未超总篇数）应按 5 篇执行');
+    assert.equal(resolveBurstExtraRecentNotes(25, 15), 15, '手动设为 25 篇不能超过现存 15 篇总笔记');
+    assert.equal(resolveBurstExtraRecentNotes(0, 15), 0, '手动设为 0 篇应允许为 0');
+
+    const mock15Notes = Array.from({ length: 15 }, (_, idx) => ({
+      noteId: `nm_${idx + 1}`,
+      xsecToken: '',
+      title: `夜间测试笔记 ${idx + 1}`,
+      desc: '',
+      noteType: 'normal',
+      publishedAt: null,
+      updatedAt: null,
+      renderedTimeText: '',
+      ipLocation: '',
+      likedRaw: '10',
+      likedNum: 10,
+      collectedRaw: '0',
+      collectedNum: 0,
+      commentRaw: '0',
+      commentNum: 0,
+      coverUrl: '',
+      imageUrls: [],
+      detailLoaded: false,
+    }));
+    const known15Snaps: Record<string, { title: string; likedNum: number }> = {};
+    for (const n of mock15Notes) {
+      known15Snaps[n.noteId] = { title: n.title, likedNum: n.likedNum };
+    }
+
+    // 高频模式默认 null（15 篇 -> 额外 8 篇）+ 1 篇变动帖（nm_12）= 共检查 9 篇
+    const burstAutoHalfSel = selectNotesToInspect({
+      mode: 'BURST_CHECK',
+      catalogNotes: mock15Notes,
+      knownNoteSnapshots: known15Snaps,
+      priorityInspectNoteIds: ['nm_12'],
+      burstExtraRecentNotesCount: null,
+    });
+    assert.equal(
+      burstAutoHalfSel.inspectIds.size,
+      9,
+      '15 篇现存笔记默认自动一半为 8 篇，加 1 篇变动帖 nm_12 应共查 9 篇'
+    );
+    assert.ok(burstAutoHalfSel.inspectIds.has('nm_12'));
+    assert.ok(burstAutoHalfSel.inspectIds.has('nm_8'));
+    assert.ok(!burstAutoHalfSel.inspectIds.has('nm_9'));
+
+    // 高频模式手动超限（99 篇 > 15 篇）应自动封顶为全部 15 篇
+    const burstClampedSel = selectNotesToInspect({
+      mode: 'BURST_CHECK',
+      catalogNotes: mock15Notes,
+      knownNoteSnapshots: known15Snaps,
+      burstExtraRecentNotesCount: 99,
+    });
+    assert.equal(burstClampedSel.inspectIds.size, 15, '高频额外篇数上限不能超过现存总笔记数 15');
+
+    // 10.2 夜间模式时间窗（00:00–07:00）
+    assert.equal(isInNightModeWindow(new Date(2099, 5, 1, 0, 0, 0)), true, '00:00 属于夜间模式');
+    assert.equal(isInNightModeWindow(new Date(2099, 5, 1, 3, 30, 0)), true, '03:30 属于夜间模式');
+    assert.equal(isInNightModeWindow(new Date(2099, 5, 1, 6, 59, 59)), true, '06:59 属于夜间模式');
+    assert.equal(isInNightModeWindow(new Date(2099, 5, 1, 7, 0, 0)), false, '07:00 已退出夜间模式');
+    assert.equal(isInNightModeWindow(new Date(2099, 5, 1, 23, 59, 59)), false, '23:59 不属于夜间模式');
+
+    // 10.3 夜间模式选帖：主页无任何变动 -> 0 篇详情；主页任意数据变动 -> 自动升级检查全部 15 篇
+    const baseNightProfile = {
+      userId: 'night_u1',
+      redId: 'night_r1',
+      nickname: '夜间博主',
+      gender: '女',
+      avatar: 'https://example.com/night_av.webp',
+      desc: '晚安',
+      ipLocation: '上海',
+      followsRaw: '20',
+      followsNum: 20,
+      fansRaw: '100',
+      fansNum: 100,
+      interactionRaw: '500',
+      interactionNum: 500,
+    };
+    const baseNightKnownSummary = {
+      nickname: '夜间博主',
+      gender: '女',
+      desc: '晚安',
+      avatarKey: extractXhsImageKey(baseNightProfile.avatar),
+      ipLocation: '上海',
+      followsNum: 20,
+      fansNum: 100,
+      interactionNum: 500,
+    };
+
+    const nightQuietSel = selectNotesToInspect({
+      mode: 'NIGHT_PROFILE',
+      catalogNotes: mock15Notes,
+      knownActiveNoteIds: mock15Notes.map((n) => n.noteId),
+      knownNoteSnapshots: known15Snaps,
+      knownProfileSummary: baseNightKnownSummary,
+      currentProfile: baseNightProfile,
+      isFullCatalogScan: true,
+    });
+    assert.equal(nightQuietSel.inspectIds.size, 0, '夜间模式主页无变动时必须 0 篇详情，仅查主页');
+    assert.equal(nightQuietSel.escalatedToFull, false);
+
+    // 夜间主页粉丝数变动（100 -> 101）-> 立即升级检查全部 15 篇笔记
+    const nightFansChangedSel = selectNotesToInspect({
+      mode: 'NIGHT_PROFILE',
+      catalogNotes: mock15Notes,
+      knownActiveNoteIds: mock15Notes.map((n) => n.noteId),
+      knownNoteSnapshots: known15Snaps,
+      knownProfileSummary: baseNightKnownSummary,
+      currentProfile: { ...baseNightProfile, fansNum: 101, fansRaw: '101' },
+      isFullCatalogScan: true,
+    });
+    assert.equal(nightFansChangedSel.inspectIds.size, 15, '夜间主页数据变动必须自动升级检查全部笔记');
+    assert.equal(nightFansChangedSel.escalatedToFull, true);
+
+    // 夜间主页缺失 1 篇已知笔记（疑似删帖）-> 立即升级检查全部剩余笔记
+    const nightDeletedSel = selectNotesToInspect({
+      mode: 'NIGHT_PROFILE',
+      catalogNotes: mock15Notes.slice(1),
+      knownActiveNoteIds: mock15Notes.map((n) => n.noteId),
+      knownNoteSnapshots: known15Snaps,
+      knownProfileSummary: baseNightKnownSummary,
+      currentProfile: baseNightProfile,
+      isFullCatalogScan: true,
+    });
+    assert.equal(nightDeletedSel.inspectIds.size, 14, '夜间主页发现少帖必须升级检查全部剩余笔记');
+    assert.equal(nightDeletedSel.escalatedToFull, true);
+
+    console.log('✓ [通过] 10. 夜间模式（00:00–07:00）主页监控与变动升级全量 & 高频动态一半上限校验');
+
+    // ------------------------------------------------------------------
+    // 测试 11：完整复盘版（日历有/无动静、本地库存储、多日画像与每日复盘推送接口）
+    // ------------------------------------------------------------------
+    // 11.1 复盘日历：2099-05-01 有动静（且已存 daily_reports），2099-05-02 模拟仅巡检无动静 -> 应准确标出「有 / 无」
+    db.recordPatrolRun({
+      userId: 'test_uid_001',
+      runType: 'PROFILE_LIGHT',
+      status: 'OK',
+      notesScanned: 2,
+      commentsScanned: 0,
+      eventsCount: 0,
+      startedAt: '2099-05-02T09:00:00.000Z',
+    });
+    const quietDayRes = runMidnightReconcileAndDailySummary(db, testConfig, '2099-05-02', {
+      isNextDayVerified: false,
+      overrideCheckNowIso: '2099-05-02T23:55:00.000Z',
+      emitPushEvent: false,
+    });
+    assert.equal(quietDayRes.report.hasActivity, false, '无事件巡检日应标记为无动静');
+    assert.equal(quietDayRes.events.length, 0, '静默生成复盘不应重复发推送事件');
+    assert.ok(db.getDailyReport('2099-05-02', 'test_uid_001'), '无动静当日复盘也应存入本地库');
+
+    const calData = buildMonthlyReviewCalendar(db, 'test_uid_001', '2099-05', '2099-05-10');
+    const day1Cell = calData.days.find((d) => d.dateKey === '2099-05-01')!;
+    const day2Cell = calData.days.find((d) => d.dateKey === '2099-05-02')!;
+    const futureCell = calData.days.find((d) => d.dateKey === '2099-05-15')!;
+    assert.equal(day1Cell.hasActivity, true, '2099-05-01 日历格必须显示「有」动静');
+    assert.equal(day1Cell.hasSavedReport, true, '2099-05-01 必须标记已存入本地库');
+    assert.equal(day2Cell.hasActivity, false, '2099-05-02 日历格必须显示「无」动静');
+    assert.equal(day2Cell.isMonitored, true, '2099-05-02 必须识别为已监控日');
+    assert.equal(futureCell.inFuture, true, '未来日期必须标记 inFuture');
+
+    // 11.2 每日复盘推送规则（有动静且开启才推送；无动静绝不推送；关闭推送仍照常入库）+ 夜间模式消息推送开关
+    const activePushMsg = formatDailyReviewPushPayload(report, testConfig);
+    assert.ok(activePushMsg.title.includes('有动静'), '有动静复盘推送标题应标明「有动静」');
+    const quietPushMsg = formatDailyReviewPushPayload(quietDayRes.report, testConfig);
+    assert.ok(quietPushMsg.title.includes('无动静'), '无动静复盘推送标题应标明「无动静」');
+
+    // 无动静日即使开启每日复盘推送，也绝不推送（shouldPush 必须为 false），但必须照常存入本地库
+    const quietAutoPushCheck = runMidnightReconcileAndDailySummary(
+      db,
+      { ...testConfig, pushDailyReportToBark: true },
+      '2099-05-02',
+      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-03T00:02:00.000Z', emitPushEvent: true }
+    );
+    assert.equal(quietAutoPushCheck.report.hasActivity, false);
+    assert.equal(
+      quietAutoPushCheck.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
+      false,
+      '无动静日即使开启每日复盘推送也绝不能推送'
+    );
+    assert.ok(db.getDailyReport('2099-05-02', 'test_uid_001'), '无动静日复盘必须照常存入本地库');
+
+    // 有动静日：开启推送 -> shouldPush=true；关闭推送 -> shouldPush=false 但照常存入本地库
+    const activeAutoPushOn = runMidnightReconcileAndDailySummary(
+      db,
+      { ...testConfig, pushDailyReportToBark: true },
+      '2099-05-01',
+      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-02T00:02:00.000Z', emitPushEvent: true }
+    );
+    assert.equal(
+      activeAutoPushOn.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
+      true,
+      '有动静且开启每日复盘推送时应标记为推送'
+    );
+    const activeAutoPushOff = runMidnightReconcileAndDailySummary(
+      db,
+      { ...testConfig, pushDailyReportToBark: false },
+      '2099-05-01',
+      { isNextDayVerified: true, overrideCheckNowIso: '2099-05-02T00:02:00.000Z', emitPushEvent: true }
+    );
+    assert.equal(
+      activeAutoPushOff.events.find((e) => e.eventType === 'DAILY_REPORT')?.shouldPush,
+      false,
+      '关闭每日复盘推送时不应推送'
+    );
+    assert.ok(db.getDailyReport('2099-05-01', 'test_uid_001'), '关闭推送后有动静的复盘仍必须存入本地库');
+
+    // 夜间模式消息推送开关校验
+    const nightDt = new Date(2099, 5, 1, 2, 30, 0);
+    const dayDt = new Date(2099, 5, 1, 10, 0, 0);
+    assert.equal(
+      shouldSuppressMonitorPushInNightMode({ nightModeEnabled: true, nightModePushEnabled: true }, nightDt),
+      false,
+      '夜间模式消息推送默认开启时，夜间变动应正常推送'
+    );
+    assert.equal(
+      shouldSuppressMonitorPushInNightMode({ nightModeEnabled: true, nightModePushEnabled: false }, nightDt),
+      true,
+      '关闭夜间模式消息推送后，00:00–07:00 应静默不发推送'
+    );
+    assert.equal(
+      shouldSuppressMonitorPushInNightMode({ nightModeEnabled: true, nightModePushEnabled: false }, dayDt),
+      false,
+      '关闭夜间模式消息推送不影响白天 07:00–24:00 正常推送'
+    );
+    assert.equal(
+      shouldSuppressMonitorPushInNightMode({ nightModeEnabled: false, nightModePushEnabled: false }, nightDt),
+      false,
+      '夜间模式本身关闭时不受夜间静默开关影响'
+    );
+
+    const rCalApi = await app.request('/api/daily-report/calendar?month=2099-05');
+    assert.equal(rCalApi.status, 200);
+    const calApiJson = (await rCalApi.json()) as {
+      ok: boolean;
+      calendar: { monthKey: string; days: Array<{ dateKey: string; hasActivity: boolean }> };
+    };
+    assert.equal(calApiJson.ok, true);
+    assert.equal(calApiJson.calendar.monthKey, '2099-05');
+    assert.equal(
+      calApiJson.calendar.days.find((d) => d.dateKey === '2099-05-01')?.hasActivity,
+      true
+    );
+
+    // 11.3 多日画像聚合（作息规律 + 互动常客榜 + IP 足迹 + 活跃作品）
+    const profileAnalytics = buildMultiDayProfileAnalytics(db, 'test_uid_001', 'all', '2099-05-10');
+    assert.ok(profileAnalytics.daysMonitored >= 2, '多日画像应统计全部已监控天数');
+    assert.ok(profileAnalytics.activeDays >= 1, '多日画像应统计有动静天数');
+    assert.ok(profileAnalytics.topCommenters.length >= 1, '多日画像应聚合出互动常客榜');
+    assert.ok(profileAnalytics.ipFootprint.length >= 2, '多日画像应汇总历史 IP 城市足迹');
+    assert.ok(profileAnalytics.topActiveNotes.length >= 1, '多日画像应汇总高频互动作品');
+
+    const rProfileApi = await app.request('/api/analytics/profile?range=all');
+    assert.equal(rProfileApi.status, 200);
+    const profileApiJson = (await rProfileApi.json()) as {
+      ok: boolean;
+      analytics: { topCommenters: unknown[]; ipFootprint: unknown[] };
+    };
+    assert.equal(profileApiJson.ok, true);
+    assert.ok(profileApiJson.analytics.topCommenters.length >= 1);
+
+    // 顺手清理测试生成的 2099-05-02 日报文件
+    cleanupPaths.push(
+      path.join(REPORTS_DIR, 'daily-report-2099-05-02.md'),
+      path.join(REPORTS_DIR, 'daily-report-2099-05-02.json')
+    );
+
+    console.log('✓ [通过] 11. 完整复盘版（日历有/无动静、本地库存储、多日画像与每日复盘推送接口）');
+
     console.log('==============================================================');
-    console.log('  全部 9 大核心测试场景 100% 通过！');
+    console.log('  全部 11 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

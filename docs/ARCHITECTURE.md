@@ -1,14 +1,15 @@
 # 系统架构与核心机制说明
 
-## 1. 三态分层调度与评论者缓存策略
+## 1. 四态分层调度（含夜间模式）与评论者缓存策略
 
-为降低对目标平台的无效请求频率、贴近正常浏览节奏，调度器（`src/engine/scheduler.ts`）与采集器（`src/collector/xhs-collector.ts`）采用 **三态分层检查**：
+为降低对目标平台的无效请求频率、贴近正常真人浏览节奏，调度器（`src/engine/scheduler.ts`）与采集器（`src/collector/xhs-collector.ts`）采用 **四态分层检查**：
 
 | 模式 | 默认间隔 | 采集范围 | 切换规则 |
 | :--- | :--- | :--- | :--- |
-| **轻量主页模式 (`PROFILE_LIGHT`)** | 随机 15–20 分钟 | 仅刷目标主页 1 页（监测名字/性别/签名/头像/IP、关注粉丝总赞藏、新帖、删帖、标题与点赞变动）；若发现某篇变动，当轮仅深入查变动帖；若总赞藏变了但各贴点赞未变则自动升级检查全部笔记 | 常态默认模式 |
-| **定期全部笔记 (`FULL_SCAN`)** | 随机 50–55 分钟 | 完整检查全部笔记详情、评论列表与编辑时间 | 到达定期全量时刻，或手动点击「检查全部笔记」 |
-| **高频追踪模式 (`BURST_CHECK`)** | 随机 5–10 分钟 | 主页 + 变动帖 + 除变动帖外最新 N 篇（默认 4 篇） | 检测到监控范围内的有效变动时切入；连续 2 轮无新变动自动恢复常态 |
+| **轻量主页模式 (`PROFILE_LIGHT`)** | 随机 15–20 分钟 | 仅刷目标主页 1 页（监测名字/性别/签名/头像/IP、关注粉丝总赞藏、新帖、删帖、标题与点赞变动）；若发现某篇变动，当轮仅深入查变动帖；若总赞藏变了但各贴点赞未变则自动升级检查全部笔记 | 白天（07:00–24:00）常态默认模式 |
+| **定期全部笔记 (`FULL_SCAN`)** | 随机 50–55 分钟 | 完整检查全部笔记详情、评论列表与编辑时间 | 白天到达定期全量时刻，或手动点击「检查全部笔记」 |
+| **高频追踪模式 (`BURST_CHECK`)** | 随机 5–10 分钟 | 主页 + 变动帖 + 除变动帖外最新 N 篇（默认自动取现存总笔记数的一半向上取整，如 15 篇取 8 篇；自定义时不超过现存总笔记数） | 检测到监控范围内的有效变动时切入；连续 2 轮无新变动自动恢复白天常态或夜间模式 |
+| **夜间模式 (`NIGHT_PROFILE`)** | 每 60 分钟（00:00–07:00） | 仅检查主页数据（0 篇详情，不执行白天定期全量）；若主页任何数据有变动，当轮立即升级检查全部笔记并切入高频追踪 | 每天 00:00 自动进入，07:00 自动切回白天监控；支持独立「夜间模式消息推送」开关（默认开启，关闭后仅存本地库不发推送） |
 
 - **评论者小红书号防重查缓存**：每轮采集前，调度器从 SQLite 读取全量 `user_red_id_cache`（含已查询到的小红书号与已标记 `UNKNOWN` 的账号）传入采集器。本地已缓存的评论者绝不再访问其个人主页，仅对全新评论者按单轮上限补充查询并回写缓存。
 - **短页面与 0→1 篇笔记防护**：针对作品数极少（0–1 篇）的账号主页，打开页面后主动等待作品列表接口、笔记卡片或空态提示完成渲染，并在总获赞非零且未收到作品接口时拒绝锁定 0 篇空基线；同时轻量模式下从 0 篇变为 1 篇时会自动进入详情页完成完整归档。
@@ -26,19 +27,32 @@
 
 ---
 
-## 3. 「首次全量备份 + 次日 0 点时间核对 + 本地时间锁定」
+## 3. 复盘分析体系（每日复盘日历 + 多日画像）
+
+`src/engine/reconciler.ts` 与 `src/engine/analytics.ts` 将原始监控流水聚合为两大独立复盘模块：
+
+- **每日复盘（持久化入库 + 月度日历）**：
+  - 每日复盘完整结果持久化保存于 SQLite `daily_reports` 表（含当日账号净变化、24 小时活跃分布 `hourlyActivity`、变动作品榜 `noteLeaderboard`、动态时间线 `activityTimeline`、`hasActivity` 有/无动静标识及时间核对表）。
+  - 月度日历 API（`GET /api/daily-report/calendar?month=YYYY-MM`）综合本地已存档复盘与当日实时记录，直观标示每天 **「有 / 无」** 动静，点击任意日期立即展示复盘详情。
+  - **00:02 自动复盘与推送开关**：每天 `00:02` 无论是否开启推送，都会自动运行昨日复盘并写入本地库；设置页「每日复盘推送」默认开启，且严格遵循 **「无动静绝不推送」** 规则（只有当日存在实质变动且开启开关时才发送简报推送）。
+- **多日画像（`GET /api/analytics/profile?range=7d|30d|all`）**：
+  - 零额外抓取消耗，直接基于本地 SQLite 聚合输出：周期概况、24 小时累计作息规律、互动常客榜（高频评论者 TOP 12）、IP 城市足迹与资料变更统计、高频互动作品排行。
+
+---
+
+## 4. 「首次全量备份 + 次日 0 点时间核对 + 本地时间锁定」
 
 小红书网页端的时间展示遵循以下阶梯规则：
 
 | 发布后阶段 | 小红书页面展示格式 | 本系统应对策略 |
 | :--- | :--- | :--- |
 | **发布当天（Day 0）** | `刚刚`、`15分钟前`、`3小时前` | 先记录 `first_seen_at`（当天本地首次捕获时间）、底层时间戳及页面相对时间文本。 |
-| **次日跨 0 点后（Day 1）** | **`昨天 21:36`**（或 `编辑于 昨天 22:10`） | **黄金精确窗口**。每天 `00:02` 自动重访昨日相关笔记与评论，抓取精确到分钟的时间，永久回写锁定到 `verified_publish_ms` / `verified_time_text`（以及编辑后的 `last_edited_at_ms` / `last_edited_time_text`），并与当天本地记录时间对照，偏差超过阈值（默认 40 分钟）时标黄提醒。 |
+| **次日跨 0 点后（Day 1）** | **`昨天 21:36`**（或 `编辑于 昨天 22:10`） | **黄金精确窗口**。每天 `00:02` 自动重访昨日相关笔记与评论，抓取精确到分钟的时间，永久回写锁定到 `verified_publish_ms` / `verified_time_text`（以及编辑后的 `last_edited_at_ms` / `last_edited_time_text`），并与当天本地记录时间对照，偏差超过阈值（默认 40 分钟）时在折叠核对表中标黄提醒。 |
 | **超过 2 天后（Day 2+）** | `11-23` 或 `2025-10-08`（不再显示 `HH:mm`） | 页面时分消失，但本地 SQLite 已永久锁定精确时间。后续即使老笔记被删除、被编辑或出现新评论，系统仍能调出精确的原始时间进行对比。 |
 
 ---
 
-## 4. 删除时间推算与本地归档流水
+## 5. 删除时间推算与本地归档流水
 
 每次巡视确认某篇笔记或某条评论存活时，都会刷新其 `last_seen_at`（最后确认存活时间）。当在 `detected_at` 确认其删除/不可见时：
 
@@ -49,15 +63,26 @@
 - **存活总时长**：`T_mid - 笔记原始发布时间`
 
 所有变动证据同步持久化到以下位置：
-1. SQLite 数据库 `storage/database/monitor.db`（`notes`、`note_revisions`、`comments`、`comparison_records`、`ip_history`、`profile_field_history`、`avatar_history`、`time_reconciliations`、`daily_reports`、`events` 等表）
+1. SQLite 数据库 `storage/database/monitor.db`（共 15 张表：`notes`、`note_revisions`、`note_metric_points`、`comments`、`user_red_id_cache`、`profile_snapshots`、`comparison_records`、`ip_history`、`profile_field_history`、`avatar_history`、`time_reconciliations`、`daily_reports`、`events`、`patrol_runs`、`kv_meta`）
 2. 本地图片备份 `storage/photos/{avatars,notes,comments}/` 及每篇笔记的 `笔记图文信息备份.json`
 3. JSONL 流水日志 `storage/logs/{events,comparisons,ip-changes,profile-changes}-YYYY-MM-DD.jsonl`
-4. 每日汇总报告 `storage/reports/daily-report-YYYY-MM-DD.{md,json}`
+4. 每日复盘报告 `storage/reports/daily-report-YYYY-MM-DD.{md,json}`
 
 ---
 
-## 5. 多通道通知分发
+## 6. 云端 24 小时运行、公网鉴权与双向无损合并同步
 
-`src/notify/index.ts` 的 `NotificationHub` 统一管理已启用的推送通道并按顺序分发提醒：
+- **本地 / 云端双模自适应**：无 `.env` 且运行于 Windows 桌面时自动保持零密码本地模式（双击即开本机 Chrome）；在 Linux 无桌面服务器或设置 `XHS_CLOUD_MODE=1` 时自动启用 Headless、容器/Linux Chromium 启动参数及网页扫码 / Cookie 导入导出弹窗。
+- **可选公网访问密码锁（`src/web/auth.ts`）**：配置 `WEB_PASSWORD` 后自动启用 HMAC-SHA256 30 天 HttpOnly 会话 Cookie 与单 IP 错密限流（10 分钟内错 10 次锁定）；自动识别 HTTPS 反代附加 `Secure`，纯 HTTP IPv4 访问同样免障碍可用，并开放 `/api/health` 无敏感探活接口。
+- **本地 ⇄ 云端双向无损合并同步（`src/storage/sync.ts`）**：
+  - 通过标准 HTTP 接口（`/api/sync/export`、`/api/sync/merge`、`/api/sync/file`）复用云端现有端口与 `WEB_PASSWORD` 登录态。
+  - **事务级 15 表幂等合并**：在 SQLite `BEGIN IMMEDIATE` 事务中按主键与语义唯一键合并双方数据（共有笔记保留更早 `first_seen_at`、已锁定精确时间、最新互动与删除状态，并对图片路径取并集；严格隔离 `web_auth_*` 私有盐值），多次重复同步零重复行。
+  - **增量文件传输**：仅扫描并并发补齐双方缺失或有变更的 `storage/photos/` 与 `storage/reports/` 文件（严格路径防越权校验），绝不覆盖任何一方的 `.env` 与小红书登录态。
+
+---
+
+## 7. 多通道通知分发
+
+`src/notify/index.ts` 的 `NotificationHub` 统一管理已启用的推送通道并按顺序分发提醒（通知链接自动适配 `PUBLIC_URL` 或本地 `http://localhost:3000`）：
 - **Bark (`src/notify/bark.ts`)**：通过 HTTP JSON 接口向 iOS 设备推送实时通知与控制台跳转链接。
 - **QQ 邮箱 (`src/notify/qq-mail.ts`)**：基于 Node.js 原生 `node:tls` 直连 `smtp.qq.com:465`（SMTPS + `AUTH LOGIN`），零第三方依赖发送 UTF-8 HTML 通知邮件。

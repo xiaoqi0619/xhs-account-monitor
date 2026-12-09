@@ -2075,6 +2075,331 @@ export class MonitorDatabase {
     }));
   }
 
+  listDailyReportsInRange(
+    startDateKey: string,
+    endDateKey: string,
+    userId?: string
+  ): DailyAnalyticsReport[] {
+    const rows = (userId
+      ? this.db
+          .prepare(
+            'SELECT report_json FROM daily_reports WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY date_key ASC'
+          )
+          .all(userId, startDateKey, endDateKey)
+      : this.db
+          .prepare(
+            'SELECT report_json FROM daily_reports WHERE date_key >= ? AND date_key <= ? ORDER BY date_key ASC'
+          )
+          .all(startDateKey, endDateKey)) as Array<{ report_json: string }>;
+    const out: DailyAnalyticsReport[] = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.report_json) as DailyAnalyticsReport);
+      } catch {
+        // ignore corrupted row
+      }
+    }
+    return out;
+  }
+
+  getDateActivitySummaryInRange(
+    startDateKey: string,
+    endDateKey: string,
+    userId?: string
+  ): Map<
+    string,
+    {
+      patrolRuns: number;
+      snapshotsCount: number;
+      activityEvents: number;
+      comparisonCount: number;
+      ipChanges: number;
+      profileFieldChanges: number;
+    }
+  > {
+    const map = new Map<
+      string,
+      {
+        patrolRuns: number;
+        snapshotsCount: number;
+        activityEvents: number;
+        comparisonCount: number;
+        ipChanges: number;
+        profileFieldChanges: number;
+      }
+    >();
+    const ensure = (dk: string) => {
+      let cur = map.get(dk);
+      if (!cur) {
+        cur = {
+          patrolRuns: 0,
+          snapshotsCount: 0,
+          activityEvents: 0,
+          comparisonCount: 0,
+          ipChanges: 0,
+          profileFieldChanges: 0,
+        };
+        map.set(dk, cur);
+      }
+      return cur;
+    };
+
+    const runGroup = (sqlWithUid: string, sqlAll: string) =>
+      (userId
+        ? this.db.prepare(sqlWithUid).all(userId, startDateKey, endDateKey)
+        : this.db.prepare(sqlAll).all(startDateKey, endDateKey)) as Array<{
+        date_key: string;
+        cnt: number;
+      }>;
+
+    for (const r of runGroup(
+      "SELECT date_key, COUNT(*) AS cnt FROM patrol_runs WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND status = 'OK' GROUP BY date_key",
+      "SELECT date_key, COUNT(*) AS cnt FROM patrol_runs WHERE date_key >= ? AND date_key <= ? AND status = 'OK' GROUP BY date_key"
+    )) {
+      ensure(String(r.date_key)).patrolRuns = Number(r.cnt || 0);
+    }
+
+    for (const r of runGroup(
+      'SELECT date_key, COUNT(*) AS cnt FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? GROUP BY date_key',
+      'SELECT date_key, COUNT(*) AS cnt FROM profile_snapshots WHERE date_key >= ? AND date_key <= ? GROUP BY date_key'
+    )) {
+      ensure(String(r.date_key)).snapshotsCount = Number(r.cnt || 0);
+    }
+
+    for (const r of runGroup(
+      'SELECT date_key, COUNT(*) AS cnt FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND is_activity = 1 GROUP BY date_key',
+      'SELECT date_key, COUNT(*) AS cnt FROM events WHERE date_key >= ? AND date_key <= ? AND is_activity = 1 GROUP BY date_key'
+    )) {
+      ensure(String(r.date_key)).activityEvents = Number(r.cnt || 0);
+    }
+
+    for (const r of runGroup(
+      'SELECT date_key, COUNT(*) AS cnt FROM comparison_records WHERE user_id = ? AND date_key >= ? AND date_key <= ? GROUP BY date_key',
+      'SELECT date_key, COUNT(*) AS cnt FROM comparison_records WHERE date_key >= ? AND date_key <= ? GROUP BY date_key'
+    )) {
+      ensure(String(r.date_key)).comparisonCount = Number(r.cnt || 0);
+    }
+
+    for (const r of runGroup(
+      'SELECT date_key, COUNT(*) AS cnt FROM ip_history WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND previous_ip IS NOT NULL GROUP BY date_key',
+      'SELECT date_key, COUNT(*) AS cnt FROM ip_history WHERE date_key >= ? AND date_key <= ? AND previous_ip IS NOT NULL GROUP BY date_key'
+    )) {
+      ensure(String(r.date_key)).ipChanges = Number(r.cnt || 0);
+    }
+
+    for (const r of runGroup(
+      'SELECT date_key, COUNT(*) AS cnt FROM profile_field_history WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND old_value IS NOT NULL GROUP BY date_key',
+      'SELECT date_key, COUNT(*) AS cnt FROM profile_field_history WHERE date_key >= ? AND date_key <= ? AND old_value IS NOT NULL GROUP BY date_key'
+    )) {
+      ensure(String(r.date_key)).profileFieldChanges = Number(r.cnt || 0);
+    }
+
+    return map;
+  }
+
+  getEventsInDateRange(
+    startDateKey: string,
+    endDateKey: string,
+    userId?: string
+  ): MonitorEvent[] {
+    const rows = (userId
+      ? this.db
+          .prepare(
+            'SELECT * FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id ASC'
+          )
+          .all(userId, startDateKey, endDateKey)
+      : this.db
+          .prepare(
+            'SELECT * FROM events WHERE date_key >= ? AND date_key <= ? ORDER BY id ASC'
+          )
+          .all(startDateKey, endDateKey)) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      userId: String(r.user_id || ''),
+      eventType: String(r.event_type) as MonitorEvent['eventType'],
+      title: String(r.title),
+      body: String(r.body),
+      noteId: r.note_id ? String(r.note_id) : undefined,
+      commentId: r.comment_id ? String(r.comment_id) : undefined,
+      level: String(r.level) as MonitorEvent['level'],
+      shouldPush: Number(r.should_push) === 1,
+      triggersBurst: Number(r.triggers_burst) === 1,
+      isActivity: Number(r.is_activity) === 1,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  getProfileBoundsInRange(
+    userId: string,
+    startDateKey: string,
+    endDateKey: string
+  ): {
+    first: (ProfileSnapshot & { capturedAt: string }) | null;
+    last: (ProfileSnapshot & { capturedAt: string }) | null;
+  } {
+    const first = this.db
+      .prepare(
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id ASC LIMIT 1'
+      )
+      .get(userId, startDateKey, endDateKey) as Record<string, unknown> | undefined;
+    const last = this.db
+      .prepare(
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id DESC LIMIT 1'
+      )
+      .get(userId, startDateKey, endDateKey) as Record<string, unknown> | undefined;
+    const mapRow = (row: Record<string, unknown> | undefined) =>
+      row
+        ? {
+            userId: String(row.user_id),
+            redId: String(row.red_id),
+            nickname: String(row.nickname),
+            gender: String(row.gender || ''),
+            avatar: String(row.avatar),
+            desc: normalizeProfileBio(row.desc),
+            ipLocation: String(row.ip_location),
+            followsRaw: String(row.follows_raw),
+            followsNum: Number(row.follows_num),
+            fansRaw: String(row.fans_raw),
+            fansNum: Number(row.fans_num),
+            interactionRaw: String(row.interaction_raw),
+            interactionNum: Number(row.interaction_num),
+            capturedAt: String(row.captured_at),
+          }
+        : null;
+    return { first: mapRow(first), last: mapRow(last) };
+  }
+
+  getTopCommentersForUser(
+    userId: string,
+    startDateKey?: string,
+    endDateKey?: string,
+    limit = 12
+  ): Array<{
+    userId: string;
+    nickname: string;
+    userRedId: string;
+    ipLocation: string;
+    commentCount: number;
+    activeCount: number;
+    deletedCount: number;
+    lastCommentAt: string;
+  }> {
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const hasRange = Boolean(startDateKey && endDateKey);
+    const sql = hasRange
+      ? `SELECT
+           CASE WHEN c.user_id != '' THEN c.user_id ELSE c.nickname END AS group_key,
+           MAX(c.user_id) AS user_id,
+           MAX(c.nickname) AS nickname,
+           MAX(CASE WHEN c.user_red_id != '' THEN c.user_red_id ELSE '' END) AS user_red_id,
+           MAX(CASE WHEN c.ip_location != '' THEN c.ip_location ELSE '' END) AS ip_location,
+           COUNT(*) AS comment_count,
+           SUM(CASE WHEN c.status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_count,
+           SUM(CASE WHEN c.status = 'DELETED' THEN 1 ELSE 0 END) AS deleted_count,
+           MAX(c.first_seen_at) AS last_comment_at
+         FROM comments c
+         INNER JOIN notes n ON n.note_id = c.note_id
+         WHERE n.user_id = ?
+           AND c.first_seen_date_key >= ?
+           AND c.first_seen_date_key <= ?
+         GROUP BY group_key
+         ORDER BY comment_count DESC, last_comment_at DESC
+         LIMIT ?`
+      : `SELECT
+           CASE WHEN c.user_id != '' THEN c.user_id ELSE c.nickname END AS group_key,
+           MAX(c.user_id) AS user_id,
+           MAX(c.nickname) AS nickname,
+           MAX(CASE WHEN c.user_red_id != '' THEN c.user_red_id ELSE '' END) AS user_red_id,
+           MAX(CASE WHEN c.ip_location != '' THEN c.ip_location ELSE '' END) AS ip_location,
+           COUNT(*) AS comment_count,
+           SUM(CASE WHEN c.status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_count,
+           SUM(CASE WHEN c.status = 'DELETED' THEN 1 ELSE 0 END) AS deleted_count,
+           MAX(c.first_seen_at) AS last_comment_at
+         FROM comments c
+         INNER JOIN notes n ON n.note_id = c.note_id
+         WHERE n.user_id = ?
+         GROUP BY group_key
+         ORDER BY comment_count DESC, last_comment_at DESC
+         LIMIT ?`;
+    const rows = (hasRange
+      ? this.db.prepare(sql).all(userId, startDateKey!, endDateKey!, safeLimit)
+      : this.db.prepare(sql).all(userId, safeLimit)) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      userId: String(r.user_id || ''),
+      nickname: String(r.nickname || '匿名用户'),
+      userRedId: String(r.user_red_id || ''),
+      ipLocation: String(r.ip_location || ''),
+      commentCount: Number(r.comment_count || 0),
+      activeCount: Number(r.active_count || 0),
+      deletedCount: Number(r.deleted_count || 0),
+      lastCommentAt: String(r.last_comment_at || ''),
+    }));
+  }
+
+  getIpFootprintForUser(
+    userId: string,
+    startDateKey?: string,
+    endDateKey?: string
+  ): Array<{ ipLocation: string; count: number; lastSeenAt: string }> {
+    const hasRange = Boolean(startDateKey && endDateKey);
+    const rows = (hasRange
+      ? this.db
+          .prepare(
+            `SELECT ip_location, COUNT(*) AS cnt, MAX(captured_at) AS last_seen
+             FROM ip_history
+             WHERE user_id = ? AND date_key >= ? AND date_key <= ? AND ip_location != ''
+             GROUP BY ip_location
+             ORDER BY cnt DESC, last_seen DESC`
+          )
+          .all(userId, startDateKey!, endDateKey!)
+      : this.db
+          .prepare(
+            `SELECT ip_location, COUNT(*) AS cnt, MAX(captured_at) AS last_seen
+             FROM ip_history
+             WHERE user_id = ? AND ip_location != ''
+             GROUP BY ip_location
+             ORDER BY cnt DESC, last_seen DESC`
+          )
+          .all(userId)) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      ipLocation: String(r.ip_location || ''),
+      count: Number(r.cnt || 0),
+      lastSeenAt: String(r.last_seen || ''),
+    }));
+  }
+
+  getCommentCountsByNoteInRange(
+    userId: string,
+    startDateKey?: string,
+    endDateKey?: string
+  ): Map<string, number> {
+    const hasRange = Boolean(startDateKey && endDateKey);
+    const rows = (hasRange
+      ? this.db
+          .prepare(
+            `SELECT c.note_id, COUNT(*) AS cnt
+             FROM comments c
+             INNER JOIN notes n ON n.note_id = c.note_id
+             WHERE n.user_id = ? AND c.first_seen_date_key >= ? AND c.first_seen_date_key <= ?
+             GROUP BY c.note_id`
+          )
+          .all(userId, startDateKey!, endDateKey!)
+      : this.db
+          .prepare(
+            `SELECT c.note_id, COUNT(*) AS cnt
+             FROM comments c
+             INNER JOIN notes n ON n.note_id = c.note_id
+             WHERE n.user_id = ?
+             GROUP BY c.note_id`
+          )
+          .all(userId)) as Array<{ note_id: string; cnt: number }>;
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      map.set(String(r.note_id), Number(r.cnt || 0));
+    }
+    return map;
+  }
+
   recordPatrolRun(params: {
     userId?: string;
     runType: string;

@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  DailyActivityTimelineItem,
   DailyAnalyticsReport,
   MonitorEvent,
   ReconciliationStatus,
@@ -20,7 +21,69 @@ import {
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { appendEventLogFile, writeDailyReportFiles } from '../storage/file-store.ts';
+import { hasDailyReportActivity } from './analytics.ts';
 import { formatStoredNotePublishTime } from './diff-engine.ts';
+
+export function formatDailyReviewPushPayload(
+  report: DailyAnalyticsReport,
+  config?: Pick<AppConfig, 'targetRemark'>
+): { title: string; body: string } {
+  const hasActivity = hasDailyReportActivity(report);
+  const displayName = config?.targetRemark || report.account.nickname || '监控目标';
+  const c = report.counts;
+  const a = report.account;
+
+  if (!hasActivity) {
+    const ipText = a.ipLocationEnd || a.ipLocationStart || '未显示';
+    return {
+      title: `【每日复盘】${report.dateKey} · ${displayName}（无动静）`,
+      body: [
+        `全天无新动态（自动检查 ${c.patrolRuns} 次）`,
+        `账号快照：关注 ${a.followsEnd} / 粉丝 ${a.fansEnd} / 赞藏 ${a.interactionEnd}；IP：${ipText}`,
+      ].join('\n'),
+    };
+  }
+
+  const highlights: string[] = [];
+  if (c.newNotes > 0) highlights.push(`新发 ${c.newNotes} 篇`);
+  if (c.updatedNotes > 0) highlights.push(`编辑 ${c.updatedNotes} 篇`);
+  if (c.deletedNotes > 0) highlights.push(`删帖 ${c.deletedNotes} 篇`);
+  if (c.newComments > 0) highlights.push(`新评 ${c.newComments} 条`);
+  if (c.deletedComments > 0) highlights.push(`删评 ${c.deletedComments} 条`);
+  if ((c.ipChanges || 0) > 0) highlights.push(`IP变更 ${c.ipChanges} 次`);
+  if ((c.profileFieldChanges || 0) > 0) highlights.push(`资料变更 ${c.profileFieldChanges} 次`);
+  if (c.likeChangeEvents > 0 && highlights.length === 0) {
+    highlights.push(`点赞变动 ${c.likeChangeEvents} 次`);
+  }
+
+  const ipSummary =
+    (c.ipChanges || 0) > 0
+      ? `${a.ipLocationStart || '未知'} → ${a.ipLocationEnd || '未知'}`
+      : a.ipLocationEnd || a.ipLocationStart || '未显示';
+
+  const lines: string[] = [];
+  lines.push(
+    highlights.length > 0
+      ? `动态：${highlights.join('、')}`
+      : `动态：共捕获 ${c.totalActivityEvents} 项账号变动`
+  );
+  lines.push(
+    `账号：关注 ${formatSignedInt(a.followsNet)} / 粉丝 ${formatSignedInt(
+      a.fansNet
+    )} / 赞藏 ${formatSignedInt(a.interactionNet)}；IP：${ipSummary}`
+  );
+  if (report.peakHoursText && !report.peakHoursText.includes('平稳')) {
+    lines.push(`活跃高峰：${report.peakHoursText}`);
+  }
+  if (c.timeCheckNeedsReview > 0) {
+    lines.push(`时间核对：${c.timeCheckNeedsReview} 项偏差较大待查看`);
+  }
+
+  return {
+    title: `【每日复盘】${report.dateKey} · ${displayName}（有动静）`,
+    body: lines.join('\n'),
+  };
+}
 
 function isSameDayRelativeText(txt: string): boolean {
   return /(刚刚|分钟前|小时前|今天)/.test(txt || '');
@@ -87,6 +150,7 @@ export function runMidnightReconcileAndDailySummary(
   opts?: {
     isNextDayVerified?: boolean;
     overrideCheckNowIso?: string;
+    emitPushEvent?: boolean;
   }
 ): {
   report: DailyAnalyticsReport;
@@ -316,15 +380,39 @@ export function runMidnightReconcileAndDailySummary(
     `次日0点具体时间对照：共核验昨日笔记与评论 ${allReconciliations.length} 条，其中 ${matchedCount} 条吻合，${needsReviewCount} 条偏差较大需关注，精确时间已全部永久锁定至本地数据库。`,
   ];
 
-  const nickname = config.targetRemark || latestProfile?.nickname || '未命名目标';
-  const summaryText = `${targetDateKey} 次日0点汇总（${nickname}）：新笔记 ${newNotesCount} / 删笔记 ${deletedNotesCount} / 新评 ${newCommentsCount} / 删评 ${deletedCommentsCount}${
-    ipChangesTotal > 0 ? ` / IP变更 ${ipChangesTotal} 次` : ''
-  }；时间对照核验 ${allReconciliations.length} 项（吻合 ${matchedCount}，待复查 ${needsReviewCount}）。`;
+  const activityTimeline: DailyActivityTimelineItem[] = dayEvents
+    .filter((ev) => ev.isActivity)
+    .slice(-80)
+    .reverse()
+    .map((ev) => ({
+      createdAt: ev.createdAt,
+      eventType: ev.eventType,
+      title: ev.title,
+      body: ev.body,
+      noteId: ev.noteId || null,
+      level: ev.level,
+    }));
+
+  const hasActivity =
+    totalActivityEvents > 0 ||
+    newNotesCount > 0 ||
+    updatedNotesCount > 0 ||
+    deletedNotesCount > 0 ||
+    newCommentsCount > 0 ||
+    deletedCommentsCount > 0 ||
+    likeChangeEvents > 0 ||
+    ipChangesTotal > 0 ||
+    profileFieldChangesTotal > 0 ||
+    followsEnd - followsStart !== 0 ||
+    fansEnd - fansStart !== 0 ||
+    interEnd - interStart !== 0 ||
+    dayComparisons.length > 0;
 
   const reportDraft: DailyAnalyticsReport = {
     dateKey: targetDateKey,
     generatedAt: checkedAt,
     isNextDayVerified,
+    hasActivity,
     account: {
       userId: userId || latestProfile?.userId || '',
       nickname: latestProfile?.nickname || '未知账号',
@@ -365,9 +453,13 @@ export function runMidnightReconcileAndDailySummary(
     timeReconciliations: allReconciliations,
     comparisonRecords: dayComparisons,
     noteLeaderboard,
-    summaryText,
+    activityTimeline,
+    summaryText: '',
     markdownReportPath: '',
   };
+
+  const pushPayload = formatDailyReviewPushPayload(reportDraft, config);
+  reportDraft.summaryText = pushPayload.body.replace(/\n/g, '；');
 
   const mdContent = renderMarkdownReport(reportDraft);
   const mdPath = writeDailyReportFiles(targetDateKey, reportDraft, mdContent);
@@ -380,34 +472,38 @@ export function runMidnightReconcileAndDailySummary(
   }
 
   const emittedEvents: MonitorEvent[] = [];
-  const reportEv = db.insertEvent({
-    userId,
-    eventType: 'DAILY_REPORT',
-    title: `【次日0点汇总与时间对照】${targetDateKey}`,
-    body: summaryText,
-    level: 'timeSensitive',
-    shouldPush: config.pushDailyReportToBark,
-    triggersBurst: false,
-    isActivity: false,
-    createdAt: checkedAt,
-  });
-  appendEventLogFile(getLocalDateKey(checkedAt), reportEv as unknown as Record<string, unknown>);
-  emittedEvents.push(reportEv);
-
-  if (needsReviewCount > 0) {
-    const alertEv = db.insertEvent({
+  if (opts?.emitPushEvent !== false) {
+    // 铁律：无动静（「无」）永远不推送；仅在开启每日复盘推送且当日有动静时才发送推送（关闭推送仍照常入库）
+    const shouldPushDaily = Boolean(config.pushDailyReportToBark) && hasActivity;
+    const reportEv = db.insertEvent({
       userId,
-      eventType: 'TIME_REVIEW_ALERT',
-      title: `【时间对照偏差提醒】${targetDateKey} 有 ${needsReviewCount} 项需关注`,
-      body: `次日0点复核「昨天 HH:mm」具体时间时，发现 ${needsReviewCount} 条内容的实际时间与当天本地记录时间相差超过阈值或存在二次编辑，请在控制台查看对照表。`,
+      eventType: 'DAILY_REPORT',
+      title: pushPayload.title,
+      body: pushPayload.body,
       level: 'timeSensitive',
-      shouldPush: config.pushDailyReportToBark,
+      shouldPush: shouldPushDaily,
       triggersBurst: false,
       isActivity: false,
       createdAt: checkedAt,
     });
-    appendEventLogFile(getLocalDateKey(checkedAt), alertEv as unknown as Record<string, unknown>);
-    emittedEvents.push(alertEv);
+    appendEventLogFile(getLocalDateKey(checkedAt), reportEv as unknown as Record<string, unknown>);
+    emittedEvents.push(reportEv);
+
+    if (needsReviewCount > 0) {
+      const alertEv = db.insertEvent({
+        userId,
+        eventType: 'TIME_REVIEW_ALERT',
+        title: `【时间对照偏差提醒】${targetDateKey} 有 ${needsReviewCount} 项需关注`,
+        body: `次日0点复核「昨天 HH:mm」具体时间时，发现 ${needsReviewCount} 条内容的实际时间与当天本地记录时间相差超过阈值或存在二次编辑，请在控制台查看对照表。`,
+        level: 'timeSensitive',
+        shouldPush: config.pushDailyReportToBark,
+        triggersBurst: false,
+        isActivity: false,
+        createdAt: checkedAt,
+      });
+      appendEventLogFile(getLocalDateKey(checkedAt), alertEv as unknown as Record<string, unknown>);
+      emittedEvents.push(alertEv);
+    }
   }
 
   return { report: reportDraft, events: emittedEvents };

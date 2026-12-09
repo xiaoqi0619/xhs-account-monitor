@@ -27,7 +27,7 @@ function signSessionToken(expUnixSec: number, password: string, salt: string): s
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(
+function verifySessionToken(
   token: string | undefined,
   password: string,
   salt: string
@@ -197,15 +197,26 @@ export function renderLoginPageHtml(): string {
       font-size: 13px; font-family: inherit;
     }
     input:focus { outline: none; border-color: #5e6ad2; }
-    button {
+    .pwd-wrap { position: relative; display: flex; align-items: center; }
+    .pwd-wrap input { padding-right: 36px; }
+    .eye-btn {
+      position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+      margin: 0; width: 26px; height: 26px; padding: 0;
+      border: none; border-radius: 5px; background: transparent;
+      color: #8b919d; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer;
+    }
+    .eye-btn:hover { background: rgba(255, 255, 255, 0.08); color: #f7f8f8; }
+    .eye-btn svg { width: 15px; height: 15px; }
+    button.submit-btn {
       margin-top: 14px; width: 100%; height: 36px;
       border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.14);
       background: #5e6ad2; color: #fff;
       font-size: 13px; font-weight: 500; cursor: pointer;
       transition: background 0.12s;
     }
-    button:hover:not(:disabled) { background: #6f7bf0; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.submit-btn:hover:not(:disabled) { background: #6f7bf0; }
+    button.submit-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .err {
       margin-top: 10px; font-size: 12px; color: #e5484d;
       min-height: 16px;
@@ -220,12 +231,33 @@ export function renderLoginPageHtml(): string {
     </div>
     <div class="field">
       <label for="pwd">访问密码</label>
-      <input id="pwd" type="password" autocomplete="current-password" placeholder="输入控制台访问密码" autofocus required />
+      <div class="pwd-wrap">
+        <input id="pwd" type="password" autocomplete="current-password" placeholder="输入控制台访问密码" autofocus required />
+        <button type="button" class="eye-btn" id="togglePwdBtn" aria-label="显示密码" aria-pressed="false" title="显示密码">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
     </div>
-    <button type="submit" id="submitBtn">进入控制台</button>
+    <button type="submit" class="submit-btn" id="submitBtn">进入控制台</button>
     <div class="err" id="errBox"></div>
   </form>
   <script>
+    (function() {
+      var eyeOpen = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+      var eyeOff = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+      var toggleBtn = document.getElementById('togglePwdBtn');
+      var pwdEl = document.getElementById('pwd');
+      if (toggleBtn && pwdEl) {
+        toggleBtn.addEventListener('click', function() {
+          var showing = pwdEl.type === 'text';
+          pwdEl.type = showing ? 'password' : 'text';
+          toggleBtn.innerHTML = showing ? eyeOpen : eyeOff;
+          toggleBtn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+          toggleBtn.setAttribute('aria-label', showing ? '显示密码' : '隐藏密码');
+          toggleBtn.title = showing ? '显示密码' : '隐藏密码';
+        });
+      }
+    })();
     document.getElementById('loginForm').addEventListener('submit', async function(e) {
       e.preventDefault();
       var btn = document.getElementById('submitBtn');

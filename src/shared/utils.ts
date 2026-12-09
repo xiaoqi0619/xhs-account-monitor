@@ -64,6 +64,39 @@ export function normalizePublicBaseUrl(raw: string | undefined): string {
   return s.replace(/\/+$/, '');
 }
 
+/**
+ * 解析高频额外检查最新篇数：
+ * - null / undefined：默认取现存总笔记数的一半（向上取整，如 15 篇 -> 8 篇）
+ * - 指定数字：按用户配置执行，但绝不超过现存总笔记数
+ */
+export function resolveBurstExtraRecentNotes(
+  configured: number | null | undefined,
+  activeNoteCount: number
+): number {
+  const safeTotal = Math.max(0, Math.floor(Number(activeNoteCount) || 0));
+  if (safeTotal === 0) return 0;
+  if (configured === null || configured === undefined || !Number.isFinite(Number(configured))) {
+    return Math.ceil(safeTotal / 2);
+  }
+  const custom = Math.max(0, Math.floor(Number(configured)));
+  return Math.min(custom, safeTotal);
+}
+
+/**
+ * 判断指定时刻是否处于夜间模式时段（本地时间 00:00 – 07:00，不含 07:00）
+ */
+export function isInNightModeWindow(date: Date = new Date()): boolean {
+  const hour = date.getHours();
+  return hour >= 0 && hour < 7;
+}
+
+function normalizeBurstExtraConfigValue(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.floor(n));
+}
+
 export function resolveDashboardBaseUrl(config: Pick<AppConfig, 'port' | 'publicBaseUrl'>): string {
   const envPublic = normalizePublicBaseUrl(process.env.PUBLIC_URL);
   if (envPublic) return envPublic;
@@ -131,7 +164,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   burstMinMinutes: 5,
   burstMaxMinutes: 10,
   burstQuietChecksToRecover: 2,
-  burstExtraRecentNotes: 4,
+  burstExtraRecentNotes: null,
+  nightModeEnabled: true,
+  nightModePushEnabled: true,
   fetchCommentUserRedId: true,
   maxCommentUserQueriesPerRun: 5,
   randomJitterSeconds: 20,
@@ -275,7 +310,17 @@ export function loadConfig(): AppConfig {
       Number(merged.burstMaxMinutes) || Math.max(merged.burstMinMinutes, 10)
     );
     merged.burstQuietChecksToRecover = Math.max(1, Number(merged.burstQuietChecksToRecover) || 2);
-    merged.burstExtraRecentNotes = Math.max(0, Math.min(20, Number(merged.burstExtraRecentNotes ?? 4)));
+    // 兼容旧版配置：若旧配置文件从未配置过 nightModeEnabled 且沿用旧默认值 4，自动平滑升级为 null（自动取现存笔记一半）
+    const isLegacyUntouchedBurstExtra =
+      raw.nightModeEnabled === undefined && Number(raw.burstExtraRecentNotes) === 4;
+    merged.burstExtraRecentNotes = isLegacyUntouchedBurstExtra
+      ? null
+      : normalizeBurstExtraConfigValue(merged.burstExtraRecentNotes);
+    merged.nightModeEnabled = raw.nightModeEnabled !== undefined ? Boolean(raw.nightModeEnabled) : true;
+    merged.nightModePushEnabled =
+      raw.nightModePushEnabled !== undefined ? Boolean(raw.nightModePushEnabled) : true;
+    merged.pushDailyReportToBark =
+      raw.pushDailyReportToBark !== undefined ? Boolean(raw.pushDailyReportToBark) : true;
     merged.fetchCommentUserRedId = true;
     merged.qqMailUser = normalizeQqMailAddress(merged.qqMailUser);
     merged.qqMailAuthCode = normalizeQqMailAuthCode(merged.qqMailAuthCode);
@@ -322,7 +367,10 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
     Number(next.burstMaxMinutes) || next.burstMinMinutes
   );
   next.burstQuietChecksToRecover = Math.max(1, Number(next.burstQuietChecksToRecover) || 2);
-  next.burstExtraRecentNotes = Math.max(0, Math.min(20, Number(next.burstExtraRecentNotes ?? 4)));
+  next.burstExtraRecentNotes = normalizeBurstExtraConfigValue(next.burstExtraRecentNotes);
+  next.nightModeEnabled = next.nightModeEnabled !== false;
+  next.nightModePushEnabled = next.nightModePushEnabled !== false;
+  next.pushDailyReportToBark = next.pushDailyReportToBark !== false;
   next.fetchCommentUserRedId = true;
   next.qqMailUser = normalizeQqMailAddress(next.qqMailUser);
   next.qqMailAuthCode = normalizeQqMailAuthCode(next.qqMailAuthCode);

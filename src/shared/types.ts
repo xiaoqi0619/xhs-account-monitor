@@ -27,8 +27,12 @@ export interface AppConfig {
   burstMaxMinutes: number;
   /** 高频监控连续无动静多少轮后恢复常态，默认 2 轮 */
   burstQuietChecksToRecover: number;
-  /** 高频监控期间除变动帖外额外检查的最新笔记篇数，默认 4 篇（建议 3-5 篇） */
-  burstExtraRecentNotes: number;
+  /** 高频监控期间除变动帖外额外检查的最新笔记篇数（null 表示自动取现存总笔记数的一半向上取整；手动填写时不超过现存总笔记数） */
+  burstExtraRecentNotes: number | null;
+  /** 是否开启夜间模式（00:00–07:00 每小时仅监控主页数据，有变动自动检查全部笔记并触发高频） */
+  nightModeEnabled: boolean;
+  /** 夜间模式（00:00–07:00）期间发现变动时是否推送消息，默认开启；关闭后仅存入本地库不发消息 */
+  nightModePushEnabled: boolean;
   /** 是否对全新评论者访问主页补充小红书号（本地库已有记录绝不重复访问） */
   fetchCommentUserRedId: boolean;
   /** 单轮最多查询多少个全新评论者的小红书号，默认 5 个 */
@@ -46,7 +50,7 @@ export interface AppConfig {
   nextDaySummaryTime: string;
   /** 当天本地记录捕获时间与小红书实际发布时间相差超过多少分钟时，标记为「需人工复查」，默认 40 分钟 */
   timeDiffReviewThresholdMinutes: number;
-  /** 次日0点汇总报告生成后是否同步推送到手机 Bark */
+  /** 每天 00:02 生成昨日复盘后是否自动推送（仅在有动静时推送，无动静不推送；关闭推送后仍照常生成并存入本地库） */
   pushDailyReportToBark: boolean;
   /** 本地 Web 控制台端口，默认 3000 */
   port: number;
@@ -132,6 +136,7 @@ export interface NoteCommentsResult {
 export type CollectMode =
   | 'BASELINE'
   | 'PROFILE_LIGHT'
+  | 'NIGHT_PROFILE'
   | 'BURST_CHECK'
   | 'FULL_SCAN'
   | 'MIDNIGHT_RECONCILE';
@@ -143,10 +148,21 @@ export interface CollectOptions {
   knownNoteSnapshots?: Record<string, { title: string; likedNum: number }>;
   /** 本地库最新记录的账号总获赞与收藏数（用于判断无单帖点赞变化时的隐藏变动） */
   knownProfileInteractionNum?: number | null;
+  /** 本地库最新记录的主页关键资料与计数快照（供夜间模式判断是否发生主页数据变动） */
+  knownProfileSummary?: {
+    nickname: string;
+    gender: string;
+    desc: string;
+    avatarKey: string;
+    ipLocation: string;
+    followsNum: number;
+    fansNum: number;
+    interactionNum: number;
+  } | null;
   /** 优先需要检查详情的笔记 ID（例如高频期的变动帖、疑似删除帖、次日复核帖） */
   priorityInspectNoteIds?: string[];
-  /** 高频模式下除变动帖外额外检查的最新笔记篇数 */
-  burstExtraRecentNotesCount?: number;
+  /** 高频模式下除变动帖外额外检查的最新笔记篇数（null 表示自动取现存总笔记数的一半向上取整） */
+  burstExtraRecentNotesCount?: number | null;
   /** 本地库 user_red_id_cache 全量映射（含已标记 UNKNOWN），命中后绝不再访问对方主页 */
   knownUserRedIds?: Record<string, string>;
   onProgress?: (msg: string) => void;
@@ -156,6 +172,8 @@ export interface CollectResult {
   status: 'OK' | 'NEEDS_AUTH_OR_VERIFY' | 'ERROR';
   reason?: string;
   isFullCatalogScan?: boolean;
+  /** 轻量主页或夜间主页模式本轮是否因检测到变动而自动升级为检查全部笔记 */
+  escalatedToFull?: boolean;
   profile?: ProfileSnapshot;
   notes?: NoteSnapshot[];
   confirmedUnavailableNoteIds?: string[];
@@ -408,10 +426,21 @@ export interface StoredCommentRow {
   estimatedDeleteWindow: string | null;
 }
 
+export interface DailyActivityTimelineItem {
+  createdAt: string;
+  eventType: EventType;
+  title: string;
+  body: string;
+  noteId?: string | null;
+  level: MonitorEvent['level'];
+}
+
 export interface DailyAnalyticsReport {
   dateKey: string;
   generatedAt: string;
   isNextDayVerified: boolean;
+  /** 当日是否存在实质动静（用于日历「有 / 无」标识） */
+  hasActivity?: boolean;
   account: {
     userId: string;
     nickname: string;
@@ -463,13 +492,94 @@ export interface DailyAnalyticsReport {
     currentLikes: string;
     currentCollects: string;
   }>;
+  activityTimeline?: DailyActivityTimelineItem[];
   summaryText: string;
   markdownReportPath: string;
+}
+
+export interface ReviewCalendarDayCell {
+  dateKey: string;
+  day: number;
+  inFuture: boolean;
+  hasSavedReport: boolean;
+  isMonitored: boolean;
+  hasActivity: boolean;
+  activityCount: number;
+  summaryHint: string;
+}
+
+export interface ReviewCalendarMonthData {
+  monthKey: string;
+  todayKey: string;
+  days: ReviewCalendarDayCell[];
+  summary: {
+    activeDays: number;
+    quietDays: number;
+    savedReportsCount: number;
+  };
+}
+
+export type AnalyticsRangeKey = '7d' | '30d' | 'all';
+
+export interface MultiDayProfileAnalytics {
+  range: AnalyticsRangeKey;
+  startDateKey: string;
+  endDateKey: string;
+  daysMonitored: number;
+  activeDays: number;
+  quietDays: number;
+  hourlyActivity: number[];
+  peakHoursText: string;
+  accountSummary: {
+    followsNet: number;
+    fansNet: number;
+    interactionNet: number;
+    latestFollows: number;
+    latestFans: number;
+    latestInteraction: number;
+    latestIp: string;
+  };
+  contentHabits: {
+    newNotes: number;
+    editedNotes: number;
+    deletedNotes: number;
+    newComments: number;
+    deletedComments: number;
+    ipChanges: number;
+    avatarChanges: number;
+    profileFieldChanges: number;
+  };
+  topCommenters: Array<{
+    userId: string;
+    nickname: string;
+    userRedId: string;
+    ipLocation: string;
+    commentCount: number;
+    activeCount: number;
+    deletedCount: number;
+    lastCommentAt: string;
+  }>;
+  ipFootprint: Array<{
+    ipLocation: string;
+    count: number;
+    lastSeenAt: string;
+  }>;
+  topActiveNotes: Array<{
+    noteId: string;
+    title: string;
+    status: string;
+    publishTimeText: string;
+    likedRaw: string;
+    commentRaw: string;
+    editCount: number;
+    commentsInRange: number;
+  }>;
 }
 
 export type SchedulerMode =
   | 'IDLE'
   | 'NORMAL'
+  | 'NIGHT'
   | 'BURST'
   | 'RUNNING'
   | 'PAUSED_MANUAL'
@@ -477,7 +587,7 @@ export type SchedulerMode =
 
 export interface RuntimeStatus {
   mode: SchedulerMode;
-  previousModeBeforeRun: 'NORMAL' | 'BURST';
+  previousModeBeforeRun: 'NORMAL' | 'NIGHT' | 'BURST';
   burstRemaining: number;
   isRunningNow: boolean;
   progressText: string;

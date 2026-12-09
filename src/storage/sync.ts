@@ -147,7 +147,7 @@ function formatMergeStatsShort(label: string, s: SyncMergeStats): string {
   return parts.length > 0 ? `${label}（${parts.join('、')}）` : `${label}（数据已最新）`;
 }
 
-export interface CloudSyncOptions {
+interface CloudSyncOptions {
   remoteUrl: string;
   remotePassword?: string;
   direction: SyncDirection;

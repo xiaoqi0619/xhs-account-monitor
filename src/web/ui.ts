@@ -1186,7 +1186,230 @@ export function renderDashboardHtml(): string {
     }
     .input:hover, .select:hover { border-color: var(--border-strong); }
     .input:focus, .select:focus { border-color: var(--accent); outline: none; }
-    .input-sm { height: 28px; width: auto; }
+    .password-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .password-wrap .input { padding-right: 34px; }
+    .password-eye-btn {
+      position: absolute;
+      right: 4px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 26px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: color 0.14s, background 0.14s;
+    }
+    .password-eye-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+    .password-eye-btn svg { width: 15px; height: 15px; }
+
+    /* Daily Review Calendar & Multi-day Profile Analytics */
+    .review-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .review-two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .cal-weekdays {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+      padding: 10px 14px 0;
+    }
+    .cal-weekday {
+      text-align: center;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 2px 0;
+    }
+    .review-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+      padding: 8px 14px 14px;
+    }
+    .review-cal-blank {
+      min-height: 56px;
+    }
+    .review-cal-cell {
+      min-height: 58px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: stretch;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .review-cal-cell:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-hover);
+    }
+    .review-cal-cell.has-activity {
+      border-color: rgba(63, 185, 80, 0.34);
+      background: rgba(63, 185, 80, 0.06);
+    }
+    .review-cal-cell.is-today {
+      box-shadow: inset 0 0 0 1px var(--accent-border);
+    }
+    .review-cal-cell.is-selected {
+      border-color: var(--accent) !important;
+      background: var(--accent-soft) !important;
+    }
+    .review-cal-cell.is-future {
+      opacity: 0.35;
+      cursor: default;
+      pointer-events: none;
+    }
+    .cal-day-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+    }
+    .cal-saved-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
+      opacity: 0.8;
+    }
+    .cal-day-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .cal-tag-has {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ok);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .cal-tag-has::before {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .cal-tag-none {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .cal-tag-cnt {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+    .hourly-bars {
+      display: grid;
+      grid-template-columns: repeat(24, minmax(0, 1fr));
+      gap: 4px;
+      align-items: end;
+      height: 98px;
+      padding: 14px 16px 10px;
+    }
+    .hourly-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 5px;
+      height: 100%;
+      min-width: 0;
+    }
+    .hourly-bar {
+      width: 100%;
+      min-height: 3px;
+      border-radius: 3px 3px 1px 1px;
+      background: var(--border-strong);
+      transition: background 0.14s, opacity 0.14s;
+    }
+    .hourly-bar.active {
+      background: var(--accent);
+    }
+    .hourly-lbl {
+      font-size: 10px;
+      color: var(--text-muted);
+      line-height: 1;
+    }
+    .review-detail-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .leaderboard-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .leaderboard-row:last-child { border-bottom: none; }
+    .leaderboard-row:hover { background: var(--bg-hover); }
+    .footprint-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 14px 16px;
+    }
+    .habit-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 0 16px 14px;
+    }
+    .habit-item {
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+    .collapsible-panel > summary {
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+    }
+    .collapsible-panel > summary::-webkit-details-marker { display: none; }
     .range-pair {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -1474,6 +1697,9 @@ export function renderDashboardHtml(): string {
       .event-row { grid-template-columns: 14px 86px minmax(0, 1fr); }
       .event-time { display: none; }
       .settings-row { grid-template-columns: 1fr; gap: 6px; }
+      .review-two-col { grid-template-columns: 1fr; }
+      .review-cal-cell { min-height: 50px; padding: 5px 6px; }
+      .cal-tag-cnt { display: none; }
     }
   </style>
 </head>
@@ -1507,8 +1733,8 @@ export function renderDashboardHtml(): string {
         </button>
 
         <button type="button" class="nav-item" data-tab="midnight" onclick="switchTab('midnight')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          <span class="nav-label">每日汇总</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <span class="nav-label">复盘分析</span>
           <span class="nav-kbd mono">3</span>
         </button>
 
@@ -1722,42 +1948,191 @@ export function renderDashboardHtml(): string {
           <div id="comparisonsList" class="comp-list"></div>
         </section>
 
-        <!-- TAB 3: DAILY SUMMARY -->
+        <!-- TAB 3: REVIEW & ANALYTICS (Daily Calendar Review + Multi-Day Profile) -->
         <section id="tab-midnight" class="hidden">
           <div class="view-toolbar">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <input type="date" id="reportDateInput" class="input input-sm mono" aria-label="选择汇总日期" onchange="loadDailyReport()" />
-              <span class="pill mono" id="midnightMetaPill"></span>
+            <div class="segmented" role="tablist" aria-label="复盘模块">
+              <button type="button" class="seg-btn active" data-rsub="daily" onclick="openReviewSub('daily')">每日复盘</button>
+              <button type="button" class="seg-btn" data-rsub="profile" onclick="openReviewSub('profile')">多日画像</button>
             </div>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn" id="recalcLocalBtn" onclick="generateReport(false)">刷新汇总</button>
-              <button type="button" class="btn btn-primary" id="recalcOnlineBtn" onclick="generateReport(true)">重新核对时间</button>
-            </div>
+            <span class="pill mono" id="midnightMetaPill"></span>
           </div>
 
-          <div id="reportSummaryStats" class="report-kpi-row hidden"></div>
-
-          <div class="panel">
-            <div class="list-header">
-              <span>发布时间核对</span>
-              <span class="mono" style="font-weight:400;color:var(--text-muted);" id="reconcileCountLabel">0</span>
+          <!-- Sub-view A: 每日复盘（日历 + 单日复盘详情 + 推送按键） -->
+          <div id="review-sub-daily" class="review-stack">
+            <div class="panel">
+              <div class="list-header">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span>复盘日历</span>
+                  <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(-1)" aria-label="上个月" title="上个月">‹</button>
+                    <span class="mono" id="calMonthLabel" style="font-size:12.5px;min-width:68px;text-align:center;">-</span>
+                    <button type="button" class="btn btn-ghost btn-icon" style="width:24px;height:24px;" onclick="stepCalendarMonth(1)" aria-label="下个月" title="下个月">›</button>
+                  </div>
+                  <button type="button" class="btn btn-ghost" style="height:24px;font-size:11.5px;" onclick="jumpCalendarToday()">今天</button>
+                </div>
+                <span class="mono" style="font-size:11.5px;font-weight:400;color:var(--text-muted);" id="calMonthSummary">-</span>
+              </div>
+              <div class="cal-weekdays">
+                <div class="cal-weekday">一</div>
+                <div class="cal-weekday">二</div>
+                <div class="cal-weekday">三</div>
+                <div class="cal-weekday">四</div>
+                <div class="cal-weekday">五</div>
+                <div class="cal-weekday">六</div>
+                <div class="cal-weekday">日</div>
+              </div>
+              <div id="reviewCalendarGrid" class="review-cal-grid"></div>
             </div>
-            <div style="overflow-x:auto;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="width:62px;">类型</th>
-                    <th>内容</th>
-                    <th style="width:146px;">记录时间</th>
-                    <th style="width:140px;">页面显示</th>
-                    <th style="width:176px;">次日核对时间</th>
-                    <th style="width:78px;">延迟</th>
-                    <th style="width:170px;">状态</th>
-                    <th style="width:86px;">操作</th>
-                  </tr>
-                </thead>
-                <tbody id="reconcileTbody"></tbody>
-              </table>
+
+            <div class="review-detail-bar">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="mono" style="font-size:14px;font-weight:600;" id="dailyDetailDateTitle">-</span>
+                <span class="pill" id="dailyDetailStatusPill">-</span>
+                <span class="pill hidden" id="dailyDetailSavedPill"></span>
+                <input type="hidden" id="reportDateInput" />
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn" id="recalcLocalBtn" onclick="generateReport(false)">刷新复盘</button>
+                <button type="button" class="btn btn-primary" id="recalcOnlineBtn" onclick="generateReport(true)">核对时间</button>
+              </div>
+            </div>
+
+            <div id="reportSummaryStats" class="report-kpi-row hidden"></div>
+
+            <div id="dailyQuietPanel" class="panel hidden">
+              <div class="empty-state" style="padding:36px 20px;">
+                <div class="empty-title">当日无动静</div>
+              </div>
+            </div>
+
+            <div id="dailyActiveModules" class="review-stack hidden">
+              <div class="panel">
+                <div class="list-header">
+                  <span>24 小时活跃分布</span>
+                  <span class="pill mono" id="dailyPeakHourPill">-</span>
+                </div>
+                <div id="dailyHourlyBars" class="hourly-bars"></div>
+              </div>
+
+              <div class="review-two-col">
+                <div class="panel">
+                  <div class="list-header">
+                    <span>当日变动作品</span>
+                    <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyLeaderboardCount">0</span>
+                  </div>
+                  <div id="dailyNoteLeaderboard"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="list-header">
+                    <span>当日动态时间线</span>
+                    <span class="mono" style="font-weight:400;color:var(--text-muted);" id="dailyTimelineCount">0</span>
+                  </div>
+                  <div id="dailyActivityTimeline" class="event-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <details class="panel collapsible-panel" id="reconcileDetails">
+              <summary class="list-header">
+                <span style="display:inline-flex;align-items:center;gap:6px;">
+                  <span>发布时间核对</span>
+                  <span class="pill warn hidden" id="reconcileWarnBadge"></span>
+                </span>
+                <span class="mono" style="font-weight:400;color:var(--text-muted);" id="reconcileCountLabel">0</span>
+              </summary>
+              <div style="overflow-x:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:62px;">类型</th>
+                      <th>内容</th>
+                      <th style="width:146px;">记录时间</th>
+                      <th style="width:140px;">页面显示</th>
+                      <th style="width:176px;">次日核对时间</th>
+                      <th style="width:78px;">延迟</th>
+                      <th style="width:170px;">状态</th>
+                      <th style="width:86px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reconcileTbody"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+
+          <!-- Sub-view B: 多日画像（近 7 天 / 近 30 天 / 全部） -->
+          <div id="review-sub-profile" class="review-stack hidden">
+            <div class="view-toolbar" style="margin-bottom:0;">
+              <div class="segmented" id="profileRangeSeg" role="tablist" aria-label="画像周期">
+                <button type="button" class="seg-btn active" data-prange="7d" onclick="setProfileRange('7d', this)">近 7 天</button>
+                <button type="button" class="seg-btn" data-prange="30d" onclick="setProfileRange('30d', this)">近 30 天</button>
+                <button type="button" class="seg-btn" data-prange="all" onclick="setProfileRange('all', this)">全部</button>
+              </div>
+              <button type="button" class="btn btn-ghost" onclick="loadProfileAnalytics()">刷新</button>
+            </div>
+
+            <div id="profileAnalyticsKpis" class="report-kpi-row"></div>
+
+            <div class="panel">
+              <div class="list-header">
+                <span>作息规律（24 小时累计活跃）</span>
+                <span class="pill mono" id="profilePeakHourPill">-</span>
+              </div>
+              <div id="profileHourlyBars" class="hourly-bars"></div>
+            </div>
+
+            <div class="review-two-col">
+              <div class="panel">
+                <div class="list-header">
+                  <span>互动常客榜</span>
+                  <span class="mono" style="font-weight:400;color:var(--text-muted);" id="profileCommentersCount">0</span>
+                </div>
+                <div style="overflow-x:auto;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>评论者</th>
+                        <th style="width:80px;">IP</th>
+                        <th style="width:68px;">次数</th>
+                        <th style="width:128px;">最近互动</th>
+                      </tr>
+                    </thead>
+                    <tbody id="profileTopCommentersTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="list-header">
+                  <span>足迹与资料轨迹</span>
+                  <span class="mono" style="font-weight:400;color:var(--text-muted);" id="profileIpCount">0</span>
+                </div>
+                <div id="profileIpFootprint" class="footprint-tags"></div>
+                <div id="profileHabitsGrid" class="habit-grid"></div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="list-header">
+                <span>高频互动作品</span>
+                <span class="mono" style="font-weight:400;color:var(--text-muted);" id="profileTopNotesCount">0</span>
+              </div>
+              <div style="overflow-x:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>作品</th>
+                      <th style="width:84px;">状态</th>
+                      <th style="width:78px;">点赞</th>
+                      <th style="width:78px;">周期评论</th>
+                      <th style="width:78px;">编辑次数</th>
+                    </tr>
+                  </thead>
+                  <tbody id="profileTopNotesTbody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -1945,11 +2320,38 @@ export function renderDashboardHtml(): string {
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_burstExtraRecentNotes">
                     <span>高频额外检查最新篇数</span>
-                    <span class="info-tip" tabindex="0" data-tip="高频期间检查主页 + 变动帖 + 除变动帖外最新 N 篇笔记（建议 3–5 篇）">
+                    <span class="info-tip" tabindex="0" data-tip="留空默认自动取现存总笔记数的一半（向上取整，如 15 篇取 8 篇），随总笔记数自动变化；手动填写则按指定篇数执行，且不能超过现存总笔记数">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <input id="cfg_burstExtraRecentNotes" type="number" min="0" max="20" class="input mono" />
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input id="cfg_burstExtraRecentNotes" type="number" min="0" class="input mono" placeholder="自动（现存笔记的一半）" oninput="onBurstExtraInput()" onblur="clampBurstExtraInput(true)" />
+                    <button type="button" class="btn btn-ghost hidden" id="resetBurstExtraAutoBtn" onclick="resetBurstExtraAuto()" title="恢复自动取现存笔记的一半">自动</button>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <label class="settings-label" for="cfg_nightModeEnabled">
+                    <span>夜间模式（00:00–07:00）</span>
+                    <span class="info-tip" tabindex="0" data-tip="0 点到早 7 点每小时仅检查主页数据；若主页数据有变动，自动检查全部笔记并触发高频监控">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <select id="cfg_nightModeEnabled" class="select">
+                    <option value="true">开启（每小时主页监控）</option>
+                    <option value="false">关闭</option>
+                  </select>
+                </div>
+                <div class="settings-row">
+                  <label class="settings-label" for="cfg_nightModePushEnabled">
+                    <span>夜间模式消息推送</span>
+                    <span class="info-tip" tabindex="0" data-tip="默认开启；关闭后 00:00–07:00 期间发现变动仍会完整检查、触发高频并存入本地库，但不发送推送打扰">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <select id="cfg_nightModePushEnabled" class="select">
+                    <option value="true">开启</option>
+                    <option value="false">关闭（仅存本地库不推送）</option>
+                  </select>
                 </div>
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_likeChangeTriggersBurst">点赞变化触发高频</label>
@@ -1961,11 +2363,23 @@ export function renderDashboardHtml(): string {
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_nextDaySummaryTime">
                     <span>每天自动汇总时间</span>
-                    <span class="info-tip" tabindex="0" data-tip="跨过零点后自动核对前一天内容的精确发布时间并生成汇总，建议 00:02">
+                    <span class="info-tip" tabindex="0" data-tip="跨过零点后自动核对前一天内容的精确发布时间并生成每日复盘存入本地库，建议 00:02">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
                   <input id="cfg_nextDaySummaryTime" class="input mono" placeholder="00:02" />
+                </div>
+                <div class="settings-row">
+                  <label class="settings-label" for="cfg_pushDailyReportToBark">
+                    <span>每日复盘推送</span>
+                    <span class="info-tip" tabindex="0" data-tip="每天 00:02 均会自动生成昨日复盘并存入本地库；默认开启推送（仅当日有动静时推送，无动静绝不推送），关闭后仅存本地不打扰">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                    </span>
+                  </label>
+                  <select id="cfg_pushDailyReportToBark" class="select">
+                    <option value="true">开启（有动静时推送）</option>
+                    <option value="false">关闭（仅存本地库）</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -2004,7 +2418,12 @@ export function renderDashboardHtml(): string {
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <input id="cfg_qqMailAuthCode" type="password" autocomplete="off" class="input mono" placeholder="16 位 SMTP 授权码" />
+                  <div class="password-wrap">
+                    <input id="cfg_qqMailAuthCode" type="password" autocomplete="off" class="input mono" placeholder="16 位 SMTP 授权码" />
+                    <button type="button" class="password-eye-btn" onclick="togglePasswordVisibility('cfg_qqMailAuthCode', this)" aria-label="显示密码" aria-pressed="false" title="显示密码">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_publicBaseUrl">
@@ -2061,7 +2480,12 @@ export function renderDashboardHtml(): string {
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
                   </label>
-                  <input id="cfg_cloudSyncPassword" type="password" autocomplete="off" class="input mono" placeholder="云端访问密码（未设可留空）" />
+                  <div class="password-wrap">
+                    <input id="cfg_cloudSyncPassword" type="password" autocomplete="off" class="input mono" placeholder="云端访问密码（未设可留空）" />
+                    <button type="button" class="password-eye-btn" onclick="togglePasswordVisibility('cfg_cloudSyncPassword', this)" aria-label="显示密码" aria-pressed="false" title="显示密码">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="settings-row">
                   <span class="settings-label">
@@ -2180,6 +2604,10 @@ export function renderDashboardHtml(): string {
     let activeTab = 'overview';
     let activeCompFilter = 'ALL';
     let activeArchiveSub = 'notes';
+    let activeReviewSub = 'daily';
+    let activeProfileRange = '7d';
+    let selectedReviewDate = '';
+    let calendarMonthKey = '';
     let activeNoteFilter = 'ALL';
     let cachedNotes = [];
     let lightboxImages = [];
@@ -2205,7 +2633,7 @@ export function renderDashboardHtml(): string {
     const TAB_META = {
       overview: { title: '概览', tip: '' },
       comparisons: { title: '变动记录', tip: '记录删帖、改文、新评论、删评论、换头像、IP 及资料变动的大概时间与前后内容' },
-      midnight: { title: '每日汇总', tip: '每天跨零点后自动核对前一天内容的精确发布时间，也可随时点击顶部「当天汇总」查看今日情况' },
+      midnight: { title: '复盘分析', tip: '按日历查看本地库存档的每日复盘（有/无动静一目了然），也可切换多日画像查看作息与互动常客' },
       archive: { title: '本地备份', tip: '所有笔记图片、评论、头像、IP 与资料记录均保存在本地，原帖删除后仍可随时查看' },
       settings: { title: '设置', tip: '' }
     };
@@ -2236,6 +2664,7 @@ export function renderDashboardHtml(): string {
     const MODE_LABELS = {
       IDLE: ['未设置目标', ''],
       NORMAL: ['正常监控', 'ok'],
+      NIGHT: ['夜间模式', 'accent'],
       BURST: ['高频监控', 'warn'],
       RUNNING: ['检查中', 'accent'],
       PAUSED_MANUAL: ['已暂停', 'danger'],
@@ -2309,18 +2738,24 @@ export function renderDashboardHtml(): string {
       const targetMs = new Date(st.nextRunAt).getTime();
       const nowSynced = Date.now() + serverClockOffsetMs;
       const remainMs = targetMs - nowSynced;
-      const fallbackDelayMs = (st.mode === 'BURST' ? (cfg.burstMinMinutes || 5) : (cfg.lightCheckMinMinutes || 15)) * 60000;
+      const fallbackDelayMs =
+        (st.mode === 'BURST'
+          ? (cfg.burstMinMinutes || 5)
+          : st.mode === 'NIGHT'
+          ? 60
+          : (cfg.lightCheckMinMinutes || 15)) * 60000;
       const totalMs = Math.max(1000, st.nextRunDelayMs || fallbackDelayMs);
 
       const kindLabelMap = {
         BASELINE: '首次备份',
         PROFILE_LIGHT: '下次主页检查',
+        NIGHT_PROFILE: '夜间主页监控',
         FULL_SCAN: '下次全部笔记',
         BURST_CHECK: '下次高频监控',
         MIDNIGHT_RECONCILE: '次日时间核对'
       };
       dot.className = 'runtime-dot ' + (mInfo[1] || 'ok');
-      lbl.textContent = (st.nextRunKind && kindLabelMap[st.nextRunKind]) || (st.mode === 'BURST' ? '下次高频监控' : '下次监控');
+      lbl.textContent = (st.nextRunKind && kindLabelMap[st.nextRunKind]) || (st.mode === 'BURST' ? '下次高频监控' : (st.mode === 'NIGHT' ? '夜间主页监控' : '下次监控'));
       exactEl.textContent = fmtClockHMS(st.nextRunAt);
 
       const nextFullPill = document.getElementById('cdNextFullPill');
@@ -2453,11 +2888,41 @@ export function renderDashboardHtml(): string {
       }
 
       if (name === 'comparisons') loadComparisons();
-      if (name === 'midnight') loadDailyReport();
+      if (name === 'midnight') {
+        if (activeReviewSub === 'profile') {
+          loadProfileAnalytics();
+        } else {
+          loadReviewCalendar();
+          loadDailyReport();
+        }
+      }
       if (name === 'archive') {
         if (activeArchiveSub === 'notes') loadArchiveNotes();
         else renderArchiveSideViews();
       }
+    }
+
+    function openReviewSub(sub) {
+      activeReviewSub = sub === 'profile' ? 'profile' : 'daily';
+      document.querySelectorAll('[data-rsub]').forEach(function(b) {
+        b.classList.toggle('active', b.dataset.rsub === activeReviewSub);
+      });
+      document.getElementById('review-sub-daily').classList.toggle('hidden', activeReviewSub !== 'daily');
+      document.getElementById('review-sub-profile').classList.toggle('hidden', activeReviewSub !== 'profile');
+      if (activeReviewSub === 'profile') {
+        loadProfileAnalytics();
+      } else {
+        loadReviewCalendar();
+        loadDailyReport();
+      }
+    }
+
+    function setProfileRange(range, btn) {
+      activeProfileRange = range;
+      document.querySelectorAll('#profileRangeSeg .seg-btn').forEach(function(b) {
+        b.classList.toggle('active', b === btn);
+      });
+      loadProfileAnalytics();
     }
 
     function openArchiveSub(sub) {
@@ -2630,7 +3095,13 @@ export function renderDashboardHtml(): string {
           cachedNotes = [];
           lastAutoTriggeredTarget = '';
           if (activeTab === 'comparisons') loadComparisons();
-          if (activeTab === 'midnight') loadDailyReport();
+          if (activeTab === 'midnight') {
+            if (activeReviewSub === 'profile') loadProfileAnalytics();
+            else {
+              loadReviewCalendar();
+              loadDailyReport();
+            }
+          }
           if (activeTab === 'archive' && activeArchiveSub === 'notes') loadArchiveNotes();
         }
         if (curTargetUid) lastActiveTargetUid = curTargetUid;
@@ -2732,9 +3203,15 @@ export function renderDashboardHtml(): string {
           document.getElementById('cfg_burstMinMinutes').value = cfg.burstMinMinutes ?? 5;
           document.getElementById('cfg_burstMaxMinutes').value = cfg.burstMaxMinutes ?? 10;
           document.getElementById('cfg_burstQuietChecksToRecover').value = cfg.burstQuietChecksToRecover ?? 2;
-          document.getElementById('cfg_burstExtraRecentNotes').value = cfg.burstExtraRecentNotes ?? 4;
+          document.getElementById('cfg_burstExtraRecentNotes').value =
+            cfg.burstExtraRecentNotes === null || cfg.burstExtraRecentNotes === undefined
+              ? ''
+              : String(cfg.burstExtraRecentNotes);
+          document.getElementById('cfg_nightModeEnabled').value = String(cfg.nightModeEnabled !== false);
+          document.getElementById('cfg_nightModePushEnabled').value = String(cfg.nightModePushEnabled !== false);
           document.getElementById('cfg_likeChangeTriggersBurst').value = String(cfg.likeChangeTriggersBurst !== false);
           document.getElementById('cfg_nextDaySummaryTime').value = cfg.nextDaySummaryTime || '00:02';
+          document.getElementById('cfg_pushDailyReportToBark').value = String(cfg.pushDailyReportToBark !== false);
           document.getElementById('cfg_barkKey').value = cfg.barkKey || '';
           document.getElementById('cfg_qqMailUser').value = cfg.qqMailUser || '';
           document.getElementById('cfg_qqMailAuthCode').value = cfg.qqMailAuthCode || '';
@@ -2745,6 +3222,7 @@ export function renderDashboardHtml(): string {
           document.getElementById('cfg_headless').value = String(cfg.headless !== false);
           urlEl.dataset.loaded = '1';
         }
+        syncBurstExtraUi();
       } catch (e) {
         // ignore transient polling error
       }
@@ -2952,33 +3430,225 @@ export function renderDashboardHtml(): string {
       }).join('');
     }
 
-    async function loadDailyReport() {
+    function fmtSigned(n) {
+      const v = Number(n || 0);
+      return v > 0 ? ('+' + v) : String(v);
+    }
+
+    function getFallbackTodayKey() {
+      const d = new Date();
+      const p = function(n) { return String(n).padStart(2, '0'); };
+      return (currentState && currentState.todayKey) || (d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()));
+    }
+
+    function renderHourlyBarsHtml(hourlyArr) {
+      const arr = Array.isArray(hourlyArr) && hourlyArr.length === 24 ? hourlyArr : new Array(24).fill(0);
+      const maxVal = Math.max(1, Math.max.apply(null, arr));
+      return arr.map(function(cnt, h) {
+        const pct = cnt > 0 ? Math.max(12, Math.round((cnt / maxVal) * 100)) : 4;
+        const hh = String(h).padStart(2, '0');
+        const showLbl = h % 3 === 0 || h === 23;
+        return '<div class="hourly-col" title="' + hh + ':00–' + hh + ':59 · ' + cnt + ' 起动态">' +
+          '<div class="hourly-bar ' + (cnt > 0 ? 'active' : '') + '" style="height:' + pct + '%;"></div>' +
+          '<span class="hourly-lbl mono">' + (showLbl ? hh : '') + '</span>' +
+        '</div>';
+      }).join('');
+    }
+
+    async function loadReviewCalendar() {
+      const todayKey = getFallbackTodayKey();
+      if (!calendarMonthKey) calendarMonthKey = todayKey.slice(0, 7);
+      if (!selectedReviewDate) selectedReviewDate = todayKey;
+      const res = await fetch('/api/daily-report/calendar?month=' + encodeURIComponent(calendarMonthKey)).then(function(r) { return r.json(); });
+      if (!res || !res.ok || !res.calendar) return;
+      renderReviewCalendar(res.calendar);
+    }
+
+    function renderReviewCalendar(cal) {
+      calendarMonthKey = cal.monthKey;
+      const lbl = document.getElementById('calMonthLabel');
+      if (lbl) lbl.textContent = cal.monthKey;
+      const sumEl = document.getElementById('calMonthSummary');
+      if (sumEl && cal.summary) {
+        sumEl.textContent = '有动静 ' + cal.summary.activeDays + ' 天 · 无动静 ' + cal.summary.quietDays + ' 天 · 已存档 ' + cal.summary.savedReportsCount + ' 天';
+      }
+
+      const grid = document.getElementById('reviewCalendarGrid');
+      if (!grid) return;
+      const parts = cal.monthKey.split('-');
+      const firstDayJs = new Date(Number(parts[0]), Number(parts[1]) - 1, 1).getDay();
+      const leadingBlanks = (firstDayJs + 6) % 7; // Monday = 0
+
+      let html = '';
+      for (let i = 0; i < leadingBlanks; i++) {
+        html += '<div class="review-cal-blank"></div>';
+      }
+      html += (cal.days || []).map(function(cell) {
+        const cls = [
+          'review-cal-cell',
+          cell.hasActivity ? 'has-activity' : '',
+          cell.dateKey === cal.todayKey ? 'is-today' : '',
+          cell.dateKey === selectedReviewDate ? 'is-selected' : '',
+          cell.inFuture ? 'is-future' : ''
+        ].filter(Boolean).join(' ');
+        const tagHtml = cell.inFuture
+          ? '<span class="cal-tag-none">-</span>'
+          : (cell.hasActivity
+            ? '<span class="cal-tag-has">有</span>' + (cell.activityCount > 0 ? '<span class="cal-tag-cnt mono">' + cell.activityCount + '</span>' : '')
+            : '<span class="cal-tag-none">无</span>');
+        const tipTitle = cell.summaryHint ? (' title="' + esc(cell.dateKey + ' · ' + cell.summaryHint) + '"') : (' title="' + esc(cell.dateKey) + '"');
+        return '<button type="button" class="' + cls + '"' + tipTitle + ' onclick="selectReviewDate(\\'' + esc(cell.dateKey) + '\\')">' +
+          '<div class="cal-day-head"><span class="mono">' + cell.day + '</span>' + (cell.hasSavedReport ? '<span class="cal-saved-dot" title="已存入本地库"></span>' : '') + '</div>' +
+          '<div class="cal-day-foot">' + tagHtml + '</div>' +
+        '</button>';
+      }).join('');
+      grid.innerHTML = html;
+    }
+
+    function stepCalendarMonth(delta) {
+      const base = calendarMonthKey || getFallbackTodayKey().slice(0, 7);
+      const parts = base.split('-');
+      const dt = new Date(Number(parts[0]), Number(parts[1]) - 1 + delta, 1);
+      calendarMonthKey = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+      loadReviewCalendar();
+    }
+
+    function jumpCalendarToday() {
+      const todayKey = getFallbackTodayKey();
+      calendarMonthKey = todayKey.slice(0, 7);
+      selectedReviewDate = todayKey;
+      loadReviewCalendar();
+      loadDailyReport(todayKey);
+    }
+
+    function selectReviewDate(dateKey) {
+      selectedReviewDate = dateKey;
       const dateInput = document.getElementById('reportDateInput');
-      const q = dateInput.value ? '?date=' + encodeURIComponent(dateInput.value) : '';
-      const res = await fetch('/api/daily-report' + q).then(function(r) { return r.json(); });
-      if (!dateInput.value && res.dateKey) {
-        dateInput.value = res.dateKey;
+      if (dateInput) dateInput.value = dateKey;
+      loadReviewCalendar();
+      loadDailyReport(dateKey);
+    }
+
+    async function loadDailyReport(dateKeyOverride) {
+      const dateInput = document.getElementById('reportDateInput');
+      const targetDate = dateKeyOverride || selectedReviewDate || (dateInput && dateInput.value) || getFallbackTodayKey();
+      selectedReviewDate = targetDate;
+      if (dateInput) dateInput.value = targetDate;
+      if (!calendarMonthKey) calendarMonthKey = targetDate.slice(0, 7);
+
+      const res = await fetch('/api/daily-report?date=' + encodeURIComponent(targetDate)).then(function(r) { return r.json(); });
+      if (!res || !res.ok) return;
+
+      const rep = res.report;
+      const hasAct = Boolean(res.hasActivity);
+      const titleEl = document.getElementById('dailyDetailDateTitle');
+      if (titleEl) titleEl.textContent = res.dateKey || targetDate;
+
+      const statusPill = document.getElementById('dailyDetailStatusPill');
+      if (statusPill) {
+        statusPill.textContent = hasAct ? '有动静' : '无动静';
+        statusPill.className = 'pill ' + (hasAct ? 'ok' : '');
+      }
+
+      const savedPill = document.getElementById('dailyDetailSavedPill');
+      if (savedPill) {
+        if (rep) {
+          savedPill.textContent = rep.isNextDayVerified ? '0点已核对 · 本地已存档' : '本地已存档';
+          savedPill.className = 'pill accent';
+        } else {
+          savedPill.classList.add('hidden');
+        }
       }
 
       const statsEl = document.getElementById('reportSummaryStats');
-      if (res.report) {
-        const c = res.report.counts || {};
-        const a = res.report.account || {};
+      if (rep) {
+        const c = rep.counts || {};
+        const a = rep.account || {};
+        const ipText = (c.ipChanges || 0) > 0
+          ? ((a.ipLocationStart || '?') + ' → ' + (a.ipLocationEnd || '?'))
+          : (a.ipLocationEnd || a.ipLocationStart || '-');
         statsEl.classList.remove('hidden');
         statsEl.innerHTML =
-          '<div class="mini-stat"><div class="mini-stat-lbl">笔记变化</div><div class="mini-stat-val num">+' + (c.newNotes || 0) + ' / -' + (c.deletedNotes || 0) + '</div></div>' +
-          '<div class="mini-stat"><div class="mini-stat-lbl">评论变化</div><div class="mini-stat-val num">+' + (c.newComments || 0) + ' / -' + (c.deletedComments || 0) + '</div></div>' +
-          '<div class="mini-stat"><div class="mini-stat-lbl">IP 属地</div><div class="mini-stat-val" style="font-size:15px;">' + esc(a.ipLocationEnd || a.ipLocationStart || '-') + ((c.ipChanges || 0) > 0 ? ' (' + c.ipChanges + ')' : '') + '</div></div>' +
-          '<div class="mini-stat"><div class="mini-stat-lbl">时间核对</div><div class="mini-stat-val num">' + (c.timeCheckMatched || 0) + ' / ' + (c.timeCheckTotal || 0) + '</div></div>';
+          '<div class="mini-stat"><div class="mini-stat-lbl">关注 / 粉丝净变</div><div class="mini-stat-val num">' + esc(fmtSigned(a.followsNet)) + ' / ' + esc(fmtSigned(a.fansNet)) + '</div></div>' +
+          '<div class="mini-stat"><div class="mini-stat-lbl">总赞藏净变</div><div class="mini-stat-val num">' + esc(fmtSigned(a.interactionNet)) + '</div></div>' +
+          '<div class="mini-stat"><div class="mini-stat-lbl">笔记 / 评论变动</div><div class="mini-stat-val num">' + ((c.newNotes || 0) + (c.updatedNotes || 0) + (c.deletedNotes || 0)) + ' / ' + ((c.newComments || 0) + (c.deletedComments || 0)) + '</div></div>' +
+          '<div class="mini-stat"><div class="mini-stat-lbl">IP 属地 · 检查</div><div class="mini-stat-val" style="font-size:14px;">' + esc(ipText) + ' · ' + (c.patrolRuns || 0) + '次</div></div>';
       } else {
         statsEl.classList.add('hidden');
       }
 
+      const quietPanel = document.getElementById('dailyQuietPanel');
+      const activeWrap = document.getElementById('dailyActiveModules');
+      if (hasAct && rep) {
+        quietPanel.classList.add('hidden');
+        activeWrap.classList.remove('hidden');
+
+        document.getElementById('dailyPeakHourPill').textContent = rep.peakHoursText || '-';
+        document.getElementById('dailyHourlyBars').innerHTML = renderHourlyBarsHtml(rep.hourlyActivity);
+
+        // 当日变动作品
+        const lb = rep.noteLeaderboard || [];
+        document.getElementById('dailyLeaderboardCount').textContent = String(lb.length);
+        const lbEl = document.getElementById('dailyNoteLeaderboard');
+        if (lb.length === 0) {
+          lbEl.innerHTML = '<div class="empty-state" style="padding:26px;"><div style="font-size:12px;color:var(--text-muted);">当日无单篇作品互动变化</div></div>';
+        } else {
+          lbEl.innerHTML = lb.map(function(item) {
+            const badges = [];
+            if (item.status === 'DELETED') badges.push('<span class="pill danger">已删</span>');
+            if (item.likedDelta) badges.push('<span class="pill accent mono">赞 ' + esc(fmtSigned(item.likedDelta)) + '</span>');
+            if (item.collectedDelta) badges.push('<span class="pill accent mono">藏 ' + esc(fmtSigned(item.collectedDelta)) + '</span>');
+            if (item.newComments) badges.push('<span class="pill ok mono">+' + item.newComments + '评</span>');
+            if (item.deletedComments) badges.push('<span class="pill danger mono">-' + item.deletedComments + '评</span>');
+            return '<div class="leaderboard-row" onclick="openNoteDetail(\\'' + esc(item.noteId) + '\\')">' +
+              '<div style="min-width:0;flex:1;"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(item.title) + '</div>' +
+              '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px;">发布 ' + esc(item.publishTimeText) + ' · ♥ ' + esc(item.currentLikes) + '</div></div>' +
+              '<div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">' + badges.join('') + '</div>' +
+            '</div>';
+          }).join('');
+        }
+
+        // 当日动态时间线
+        const tl = rep.activityTimeline || [];
+        document.getElementById('dailyTimelineCount').textContent = String(tl.length);
+        const tlEl = document.getElementById('dailyActivityTimeline');
+        if (tl.length === 0) {
+          tlEl.innerHTML = '<div class="empty-state" style="padding:26px;"><div style="font-size:12px;color:var(--text-muted);">暂无明细事件</div></div>';
+        } else {
+          tlEl.innerHTML = tl.map(function(ev) {
+            const info = EVENT_LABELS[ev.eventType] || [ev.eventType, 'accent'];
+            const clickAttr = ev.noteId &&
+              !String(ev.noteId).startsWith('ip_') &&
+              !String(ev.noteId).startsWith('avatar_') &&
+              !String(ev.noteId).startsWith('profile_')
+              ? ' class="event-row clickable" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\')"'
+              : ' class="event-row"';
+            return '<div' + clickAttr + '>' +
+              '<span class="event-dot ' + info[1] + '"></span>' +
+              '<span class="pill ' + info[1] + '">' + esc(info[0]) + '</span>' +
+              '<div class="event-main"><div class="event-title">' + esc(ev.title) + '</div><div class="event-body">' + esc(ev.body) + '</div></div>' +
+              '<span class="event-time mono">' + esc(fmtTime(ev.createdAt).slice(11)) + '</span>' +
+            '</div>';
+          }).join('');
+        }
+      } else {
+        activeWrap.classList.add('hidden');
+        quietPanel.classList.remove('hidden');
+      }
+
+      // 发布时间核对（折叠区块）
       const list = res.reconciliations || [];
       document.getElementById('reconcileCountLabel').textContent = String(list.length);
+      const warnCnt = list.filter(function(x) { return x.status === 'NEEDS_REVIEW'; }).length;
+      const warnBadge = document.getElementById('reconcileWarnBadge');
+      if (warnBadge) {
+        warnBadge.textContent = warnCnt + ' 项偏差';
+        warnBadge.classList.toggle('hidden', warnCnt === 0);
+      }
+
       const tbody = document.getElementById('reconcileTbody');
       if (list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:32px;">当天暂无新增笔记或评论</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:26px;">当天暂无新增笔记或评论需核对</td></tr>';
         return;
       }
 
@@ -3010,20 +3680,91 @@ export function renderDashboardHtml(): string {
       }).join('');
     }
 
+    async function loadProfileAnalytics() {
+      const res = await fetch('/api/analytics/profile?range=' + encodeURIComponent(activeProfileRange)).then(function(r) { return r.json(); });
+      if (!res || !res.ok || !res.analytics) return;
+      const a = res.analytics;
+      const acc = a.accountSummary || {};
+      const hab = a.contentHabits || {};
+
+      document.getElementById('profileAnalyticsKpis').innerHTML =
+        '<div class="mini-stat"><div class="mini-stat-lbl">有动静 / 监控天数</div><div class="mini-stat-val num">' + (a.activeDays || 0) + ' / ' + (a.daysMonitored || 0) + '</div></div>' +
+        '<div class="mini-stat"><div class="mini-stat-lbl">周期粉丝净变</div><div class="mini-stat-val num">' + esc(fmtSigned(acc.fansNet)) + '</div></div>' +
+        '<div class="mini-stat"><div class="mini-stat-lbl">周期总赞藏净变</div><div class="mini-stat-val num">' + esc(fmtSigned(acc.interactionNet)) + '</div></div>' +
+        '<div class="mini-stat"><div class="mini-stat-lbl">新发 / 改文 / 删帖</div><div class="mini-stat-val num">' + (hab.newNotes || 0) + ' / ' + (hab.editedNotes || 0) + ' / ' + (hab.deletedNotes || 0) + '</div></div>';
+
+      document.getElementById('profilePeakHourPill').textContent = a.peakHoursText || '-';
+      document.getElementById('profileHourlyBars').innerHTML = renderHourlyBarsHtml(a.hourlyActivity);
+
+      // 互动常客榜
+      const comms = a.topCommenters || [];
+      document.getElementById('profileCommentersCount').textContent = String(comms.length);
+      const commTbody = document.getElementById('profileTopCommentersTbody');
+      if (comms.length === 0) {
+        commTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:26px;">周期内暂无评论互动记录</td></tr>';
+      } else {
+        commTbody.innerHTML = comms.map(function(u) {
+          return '<tr>' +
+            '<td><div style="font-weight:500;">' + esc(u.nickname) + '</div>' +
+            (u.userRedId ? '<div class="mono" style="font-size:11px;color:var(--text-muted);">ID ' + esc(u.userRedId) + '</div>' : '') + '</td>' +
+            '<td style="color:var(--text-secondary);">' + esc(u.ipLocation || '-') + '</td>' +
+            '<td class="mono"><strong>' + u.commentCount + '</strong>' + (u.deletedCount > 0 ? '<span style="color:var(--danger);font-size:11px;"> (-' + u.deletedCount + ')</span>' : '') + '</td>' +
+            '<td class="mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(fmtTime(u.lastCommentAt)) + '</td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      // 足迹与资料轨迹
+      const ips = a.ipFootprint || [];
+      document.getElementById('profileIpCount').textContent = ips.length + ' 地';
+      const ipWrap = document.getElementById('profileIpFootprint');
+      ipWrap.innerHTML = ips.length === 0
+        ? '<span style="font-size:12px;color:var(--text-muted);">暂无 IP 足迹记录</span>'
+        : ips.map(function(x, idx) {
+            return '<span class="pill ' + (idx === 0 ? 'accent' : '') + '">' + esc(x.ipLocation) + ' <strong class="mono">' + x.count + '</strong></span>';
+          }).join('');
+
+      document.getElementById('profileHabitsGrid').innerHTML =
+        '<div class="habit-item"><span style="color:var(--text-secondary);">IP 属地变更</span><strong class="mono">' + (hab.ipChanges || 0) + ' 次</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">更换头像</span><strong class="mono">' + (hab.avatarChanges || 0) + ' 次</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">资料改名/签名</span><strong class="mono">' + (hab.profileFieldChanges || 0) + ' 次</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">新增 / 删除评论</span><strong class="mono">' + (hab.newComments || 0) + ' / ' + (hab.deletedComments || 0) + '</strong></div>';
+
+      // 高频互动作品
+      const notes = a.topActiveNotes || [];
+      document.getElementById('profileTopNotesCount').textContent = String(notes.length);
+      const notesTbody = document.getElementById('profileTopNotesTbody');
+      if (notes.length === 0) {
+        notesTbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:26px;">暂无作品记录</td></tr>';
+      } else {
+        notesTbody.innerHTML = notes.map(function(n) {
+          const stPill = n.status === 'DELETED' ? '<span class="pill danger">已删</span>' : '<span class="pill ok">正常</span>';
+          return '<tr style="cursor:pointer;" onclick="openNoteDetail(\\'' + esc(n.noteId) + '\\')">' +
+            '<td><div style="font-weight:500;">' + esc(n.title) + '</div><div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(n.publishTimeText) + '</div></td>' +
+            '<td>' + stPill + '</td>' +
+            '<td class="mono">' + esc(n.likedRaw) + '</td>' +
+            '<td class="mono">' + (n.commentsInRange || 0) + '</td>' +
+            '<td class="mono">' + (n.editCount || 0) + '</td>' +
+          '</tr>';
+        }).join('');
+      }
+    }
+
     async function generateReport(refreshOnline) {
-      const dateKey = document.getElementById('reportDateInput').value;
+      const dateKey = selectedReviewDate || document.getElementById('reportDateInput').value || getFallbackTodayKey();
       const btn = document.getElementById(refreshOnline ? 'recalcOnlineBtn' : 'recalcLocalBtn');
       const oldText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = refreshOnline ? '核对中...' : '汇总中...';
+      btn.textContent = refreshOnline ? '核对中...' : '复盘中...';
       try {
         const res = await fetch('/api/daily-report/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dateKey, refreshOnline })
         }).then(function(r) { return r.json(); });
-        showToast(res.message || '汇总完成', res.ok ? 'ok' : 'danger');
-        await loadDailyReport();
+        showToast(res.message || '每日复盘已更新', res.ok ? 'ok' : 'danger');
+        await loadReviewCalendar();
+        await loadDailyReport(dateKey);
         loadOverview();
       } finally {
         btn.disabled = false;
@@ -3284,21 +4025,19 @@ export function renderDashboardHtml(): string {
       btn.disabled = true;
       btn.textContent = '汇总中...';
       try {
-        const d = new Date();
-        const p = function(n) { return String(n).padStart(2, '0'); };
-        const fallbackToday = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-        const todayKey = (currentState && currentState.todayKey) || fallbackToday;
+        const todayKey = getFallbackTodayKey();
         const res = await fetch('/api/daily-report/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ dateKey: todayKey, refreshOnline: false })
         }).then(function(r) { return r.json(); });
-        const dateInput = document.getElementById('reportDateInput');
-        if (dateInput) dateInput.value = todayKey;
+        selectedReviewDate = todayKey;
+        calendarMonthKey = todayKey.slice(0, 7);
+        activeReviewSub = 'daily';
         switchTab('midnight');
-        await loadDailyReport();
+        openReviewSub('daily');
         loadOverview();
-        showToast(res.ok ? '当天汇总已更新' : (res.message || '汇总失败'), res.ok ? 'ok' : 'danger');
+        showToast(res.ok ? '当天复盘已更新并存入本地库' : (res.message || '复盘失败'), res.ok ? 'ok' : 'danger');
       } finally {
         btn.disabled = false;
         btn.textContent = oldText;
@@ -3537,7 +4276,13 @@ export function renderDashboardHtml(): string {
             loadOverview();
             if (activeTab === 'archive') loadArchiveNotes();
             if (activeTab === 'comparisons') loadComparisons();
-            if (activeTab === 'midnight') loadDailyReport();
+            if (activeTab === 'midnight') {
+            if (activeReviewSub === 'profile') loadProfileAnalytics();
+            else {
+              loadReviewCalendar();
+              loadDailyReport();
+            }
+          }
           }
         }
       } catch (e) {
@@ -3586,6 +4331,73 @@ export function renderDashboardHtml(): string {
       }
     }
 
+    const EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+    function togglePasswordVisibility(inputId, btn) {
+      const el = document.getElementById(inputId);
+      if (!el || !btn) return;
+      const showing = el.type === 'text';
+      el.type = showing ? 'password' : 'text';
+      btn.innerHTML = showing ? EYE_OPEN_SVG : EYE_OFF_SVG;
+      btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+      btn.setAttribute('aria-label', showing ? '显示密码' : '隐藏密码');
+      btn.title = showing ? '显示密码' : '隐藏密码';
+    }
+
+    function getActiveNotesCountForSettings() {
+      const st = currentState && currentState.stats;
+      return st && typeof st.activeNotes === 'number' ? Math.max(0, st.activeNotes) : 0;
+    }
+
+    function syncBurstExtraUi() {
+      const el = document.getElementById('cfg_burstExtraRecentNotes');
+      const resetBtn = document.getElementById('resetBurstExtraAutoBtn');
+      if (!el) return;
+      const activeCnt = getActiveNotesCountForSettings();
+      const autoHalf = activeCnt > 0 ? Math.ceil(activeCnt / 2) : 0;
+      if (activeCnt > 0) {
+        el.max = String(activeCnt);
+        el.placeholder = '自动：' + autoHalf + ' 篇（现存 ' + activeCnt + ' 篇的一半）';
+      } else {
+        el.removeAttribute('max');
+        el.placeholder = '自动（现存笔记的一半）';
+      }
+      if (resetBtn) {
+        resetBtn.classList.toggle('hidden', el.value.trim() === '');
+      }
+    }
+
+    function onBurstExtraInput() {
+      syncBurstExtraUi();
+    }
+
+    function clampBurstExtraInput(notify) {
+      const el = document.getElementById('cfg_burstExtraRecentNotes');
+      if (!el) return null;
+      const raw = el.value.trim();
+      if (raw === '') {
+        syncBurstExtraUi();
+        return null;
+      }
+      let num = Math.max(0, Math.floor(Number(raw) || 0));
+      const activeCnt = getActiveNotesCountForSettings();
+      if (activeCnt > 0 && num > activeCnt) {
+        num = activeCnt;
+        if (notify) showToast('不能超过现存总笔记数（' + activeCnt + ' 篇），已自动调整', 'warn');
+      }
+      el.value = String(num);
+      syncBurstExtraUi();
+      return num;
+    }
+
+    function resetBurstExtraAuto() {
+      const el = document.getElementById('cfg_burstExtraRecentNotes');
+      if (!el) return;
+      el.value = '';
+      syncBurstExtraUi();
+    }
+
     async function handleSaveSettingsClick() {
       const nextUrl = document.getElementById('cfg_targetProfileUrl').value.trim();
       const prevUrl = (currentState && currentState.config && currentState.config.targetProfileUrl) || '';
@@ -3618,9 +4430,12 @@ export function renderDashboardHtml(): string {
           burstMinMinutes: Number(document.getElementById('cfg_burstMinMinutes').value),
           burstMaxMinutes: Number(document.getElementById('cfg_burstMaxMinutes').value),
           burstQuietChecksToRecover: Number(document.getElementById('cfg_burstQuietChecksToRecover').value),
-          burstExtraRecentNotes: Number(document.getElementById('cfg_burstExtraRecentNotes').value),
+          burstExtraRecentNotes: clampBurstExtraInput(true),
+          nightModeEnabled: document.getElementById('cfg_nightModeEnabled').value === 'true',
+          nightModePushEnabled: document.getElementById('cfg_nightModePushEnabled').value === 'true',
           likeChangeTriggersBurst: document.getElementById('cfg_likeChangeTriggersBurst').value === 'true',
           nextDaySummaryTime: document.getElementById('cfg_nextDaySummaryTime').value.trim(),
+          pushDailyReportToBark: document.getElementById('cfg_pushDailyReportToBark').value === 'true',
           barkKey: document.getElementById('cfg_barkKey').value.trim(),
           qqMailUser: document.getElementById('cfg_qqMailUser').value.trim(),
           qqMailAuthCode: document.getElementById('cfg_qqMailAuthCode').value.trim(),

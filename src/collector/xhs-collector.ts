@@ -20,6 +20,7 @@ import {
   dedupeXhsImageUrls,
   extractIpFromRenderedTimeText,
   extractUserIdFromProfileUrl,
+  extractXhsImageKey,
   isHeadlessServerEnv,
   normalizeIpLocation,
   normalizeProfileBio,
@@ -27,6 +28,7 @@ import {
   normalizeProfileNickname,
   nowIso,
   parseXhsCount,
+  resolveBurstExtraRecentNotes,
 } from '../shared/utils.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,31 +42,41 @@ let browserBusy = false;
  * 分层模式下的精准选帖逻辑：
  * - BASELINE / FULL_SCAN：检查主页全部笔记
  * - MIDNIGHT_RECONCILE：仅检查次日需复核的目标笔记
+ * - NIGHT_PROFILE（夜间模式 00:00–07:00）：每小时只检查主页数据；若主页任何数据有变动（资料/IP/头像/关注粉丝赞藏/新帖/删帖/标题或点赞变动），立即升级检查全部笔记
  * - PROFILE_LIGHT：默认只刷主页 1 页（0 篇详情）；若主页发现新笔记或某篇标题/点赞变化，仅进变动帖；
  *   若总赞藏变化但各篇点赞均未变（疑似收藏变化），转入全部笔记检查
- * - BURST_CHECK：检查「变动帖 + 除开变动帖外最新 N 篇（默认 4 篇）」
+ * - BURST_CHECK：检查「变动帖 + 除开变动帖外最新 N 篇（默认取现存总笔记数的一半向上取整，自定义不超过现存总笔记数）」
  */
 export function selectNotesToInspect(params: {
   mode: CollectOptions['mode'];
   catalogNotes: NoteSnapshot[];
+  knownActiveNoteIds?: string[];
   knownNoteSnapshots?: Record<string, { title: string; likedNum: number }>;
   knownProfileInteractionNum?: number | null;
   currentProfileInteractionNum?: number;
+  knownProfileSummary?: CollectOptions['knownProfileSummary'];
+  currentProfile?: ProfileSnapshot | null;
+  isFullCatalogScan?: boolean;
   priorityInspectNoteIds?: string[];
-  burstExtraRecentNotesCount?: number;
+  burstExtraRecentNotesCount?: number | null;
 }): { inspectIds: Set<string>; detectedChangedIds: string[]; escalatedToFull: boolean } {
   const {
     mode,
     catalogNotes,
+    knownActiveNoteIds,
     knownNoteSnapshots,
     knownProfileInteractionNum,
     currentProfileInteractionNum,
+    knownProfileSummary,
+    currentProfile,
+    isFullCatalogScan = true,
     priorityInspectNoteIds,
-    burstExtraRecentNotesCount = 4,
+    burstExtraRecentNotesCount = null,
   } = params;
 
   const catalogIdSet = new Set(catalogNotes.map((n) => n.noteId));
   const changedIds = new Set<string>();
+  const homepageDeltaNoteIds = new Set<string>();
 
   for (const id of priorityInspectNoteIds || []) {
     if (catalogIdSet.has(id)) changedIds.add(id);
@@ -75,6 +87,7 @@ export function selectNotesToInspect(params: {
       const prev = knownNoteSnapshots[n.noteId];
       if (!prev) {
         changedIds.add(n.noteId);
+        homepageDeltaNoteIds.add(n.noteId);
         continue;
       }
       const titleChanged =
@@ -82,6 +95,7 @@ export function selectNotesToInspect(params: {
       const likeChanged = n.likedNum !== prev.likedNum;
       if (titleChanged || likeChanged) {
         changedIds.add(n.noteId);
+        homepageDeltaNoteIds.add(n.noteId);
       }
     }
   }
@@ -109,6 +123,61 @@ export function selectNotesToInspect(params: {
     };
   }
 
+  if (mode === 'NIGHT_PROFILE') {
+    const missingKnownNote =
+      isFullCatalogScan &&
+      Array.isArray(knownActiveNoteIds) &&
+      knownActiveNoteIds.some((id) => !catalogIdSet.has(id));
+
+    let profileDataChanged = false;
+    if (knownProfileSummary && currentProfile) {
+      const curNick = normalizeProfileNickname(currentProfile.nickname);
+      const prevNick = normalizeProfileNickname(knownProfileSummary.nickname);
+      const curGender = normalizeProfileGender(currentProfile.gender);
+      const prevGender = normalizeProfileGender(knownProfileSummary.gender);
+      const curBio = normalizeProfileBio(currentProfile.desc);
+      const prevBio = normalizeProfileBio(knownProfileSummary.desc);
+      const curIp = normalizeIpLocation(currentProfile.ipLocation);
+      const prevIp = normalizeIpLocation(knownProfileSummary.ipLocation);
+      const curAvKey = extractXhsImageKey(currentProfile.avatar);
+      const prevAvKey = knownProfileSummary.avatarKey || '';
+
+      if (
+        (curNick && prevNick && curNick !== prevNick) ||
+        (curGender && prevGender && curGender !== prevGender) ||
+        curBio !== prevBio ||
+        (curIp && prevIp && curIp !== prevIp) ||
+        (curAvKey && prevAvKey && curAvKey !== prevAvKey) ||
+        currentProfile.followsNum !== knownProfileSummary.followsNum ||
+        currentProfile.fansNum !== knownProfileSummary.fansNum ||
+        currentProfile.interactionNum !== knownProfileSummary.interactionNum
+      ) {
+        profileDataChanged = true;
+      }
+    } else if (
+      knownProfileInteractionNum !== null &&
+      knownProfileInteractionNum !== undefined &&
+      currentProfileInteractionNum !== undefined &&
+      currentProfileInteractionNum !== knownProfileInteractionNum
+    ) {
+      profileDataChanged = true;
+    }
+
+    if (homepageDeltaNoteIds.size > 0 || missingKnownNote || profileDataChanged) {
+      return {
+        inspectIds: new Set(catalogNotes.map((n) => n.noteId)),
+        detectedChangedIds: Array.from(homepageDeltaNoteIds),
+        escalatedToFull: true,
+      };
+    }
+
+    return {
+      inspectIds: new Set(),
+      detectedChangedIds: [],
+      escalatedToFull: false,
+    };
+  }
+
   if (mode === 'PROFILE_LIGHT') {
     const interactionChanged =
       knownProfileInteractionNum !== null &&
@@ -132,9 +201,9 @@ export function selectNotesToInspect(params: {
     };
   }
 
-  // BURST_CHECK：变动帖 + 除开变动帖外最新 N 篇（默认 3~5 篇）
+  // BURST_CHECK：变动帖 + 除开变动帖外最新 N 篇（默认取现存总笔记数一半向上取整，自定义不超过现存总笔记数）
   const inspectIds = new Set<string>(changedIds);
-  const extraLimit = Math.max(0, burstExtraRecentNotesCount);
+  const extraLimit = resolveBurstExtraRecentNotes(burstExtraRecentNotesCount, catalogNotes.length);
   let addedExtra = 0;
   for (const n of catalogNotes) {
     if (addedExtra >= extraLimit) break;
@@ -1212,27 +1281,41 @@ export class XhsCollector {
       const catalogNotes = Array.from(apiNotesMap.values());
       const targetNoteIdSet = new Set(catalogNotes.map((n) => n.noteId));
 
-      // 5. 按三态分层规则选出本轮需要进详情页检查的笔记列表
+      // 5. 按分层规则选出本轮需要进详情页检查的笔记列表
       const selection = selectNotesToInspect({
         mode: options.mode,
         catalogNotes,
+        knownActiveNoteIds: options.knownActiveNoteIds,
         knownNoteSnapshots: options.knownNoteSnapshots,
         knownProfileInteractionNum: options.knownProfileInteractionNum,
         currentProfileInteractionNum: initialProfileAndNotes.profile?.interactionNum,
+        knownProfileSummary: options.knownProfileSummary,
+        currentProfile: initialProfileAndNotes.profile,
+        isFullCatalogScan,
         priorityInspectNoteIds: options.priorityInspectNoteIds,
         burstExtraRecentNotesCount:
-          options.burstExtraRecentNotesCount ?? this.config.burstExtraRecentNotes,
+          options.burstExtraRecentNotesCount !== undefined
+            ? options.burstExtraRecentNotesCount
+            : this.config.burstExtraRecentNotes,
       });
       const inspectIds = selection.inspectIds;
 
-      // 6. 逐篇访问选中的笔记详情（轻量主页无变动时为 0 篇，只刷主页 1 页即结束）
+      // 6. 逐篇访问选中的笔记详情（轻量/夜间主页无变动时为 0 篇，只刷主页 1 页即结束）
       const noteComments = new Map<string, NoteCommentsResult>();
       const confirmedUnavailableNoteIds: string[] = [];
       let idx = 0;
       const totalToInspect = Array.from(inspectIds).filter((id) => apiNotesMap.has(id)).length;
 
       if (totalToInspect === 0) {
-        options.onProgress?.('主页无新变动，本轮仅检查主页 1 页完成');
+        options.onProgress?.(
+          options.mode === 'NIGHT_PROFILE'
+            ? '夜间模式主页无变动，本轮仅检查主页数据完成'
+            : '主页无新变动，本轮仅检查主页 1 页完成'
+        );
+      } else if (options.mode === 'NIGHT_PROFILE' && selection.escalatedToFull) {
+        options.onProgress?.(
+          `夜间模式检测到主页数据变动，自动升级检查全部 ${totalToInspect} 篇笔记...`
+        );
       }
 
       for (const note of catalogNotes) {
@@ -1250,7 +1333,8 @@ export class XhsCollector {
           rootCommentHasMoreMap,
           options.mode === 'BASELINE' ||
             options.mode === 'FULL_SCAN' ||
-            options.mode === 'MIDNIGHT_RECONCILE'
+            options.mode === 'MIDNIGHT_RECONCILE' ||
+            selection.escalatedToFull
         );
 
         if (detailRes.authBlocked) {
@@ -1353,6 +1437,7 @@ export class XhsCollector {
       return {
         status: 'OK',
         isFullCatalogScan,
+        escalatedToFull: selection.escalatedToFull,
         profile: initialProfileAndNotes.profile!,
         notes: finalNotes,
         confirmedUnavailableNoteIds,
