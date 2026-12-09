@@ -71,6 +71,7 @@ export function createWebApp(
 ): Hono {
   const app = new Hono();
   const instanceId = crypto.randomUUID();
+  scheduler.setLocalInstanceId(instanceId);
   const storageRoot = options?.storageRoot || STORAGE_ROOT;
   const photosRoot = options?.storageRoot ? path.join(options.storageRoot, 'photos') : PHOTOS_ROOT;
 
@@ -97,12 +98,13 @@ export function createWebApp(
   // 可选公网密码鉴权中间件（未配置 WEB_PASSWORD 时零侵入自动放行）
   app.use('*', createWebAuthMiddleware(db));
 
-  // 健康检查接口（不含敏感数据，供 Docker / 反向代理探活）
+  // 健康检查接口（不含敏感数据，供 Docker / 反向代理探活及本地端检测云端在线状态）
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
       status: 'up',
       instanceId,
+      schedulerMode: scheduler.getStatus().mode,
       isHeadlessServer: isHeadlessServerEnv(),
       authEnabled: Boolean(getWebAuthPassword()),
       timestamp: new Date().toISOString(),
@@ -373,9 +375,18 @@ export function createWebApp(
   app.post('/api/actions/run-now', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       fullScan?: boolean;
+      force?: boolean;
     };
     const isFull = Boolean(body.fullScan);
-    void scheduler.runOnce(isFull ? 'FULL_SCAN' : undefined);
+    const st = scheduler.getStatus();
+    if (st.cloudOnline && !body.force) {
+      return c.json({
+        ok: false,
+        requiresConfirm: true,
+        message: '检测到云端服务器正在运行，请确认后再手动执行本地检查，避免两端同时访问触发风控',
+      });
+    }
+    void scheduler.runOnce(isFull ? 'FULL_SCAN' : undefined, undefined, { isManual: true });
     return c.json({
       ok: true,
       message: isFull ? '已开始检查全部笔记' : '已开始检查主页动态',
@@ -387,8 +398,9 @@ export function createWebApp(
     return c.json({ ok: true });
   });
 
-  app.post('/api/actions/resume', (c) => {
-    scheduler.resume();
+  app.post('/api/actions/resume', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { overrideCloudStandby?: boolean };
+    scheduler.resume({ overrideCloudStandby: Boolean(body.overrideCloudStandby) });
     return c.json({ ok: true });
   });
 

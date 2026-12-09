@@ -576,6 +576,10 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cfg_qqMailAuthCode') &&
         htmlBody.includes('cfg_publicBaseUrl') &&
         htmlBody.includes('cloudSyncSection') &&
+        htmlBody.includes('cloudOnlineStrip') &&
+        htmlBody.includes('cloudOnlineText') &&
+        htmlBody.includes('PAUSED_CLOUD_ONLINE') &&
+        htmlBody.includes('requiresConfirm') &&
         htmlBody.includes('cfg_cloudSyncUrl') &&
         htmlBody.includes('cfg_cloudSyncPassword') &&
         htmlBody.includes('syncBothBtn') &&
@@ -2069,8 +2073,123 @@ async function runSelfTest(): Promise<void> {
     }
     console.log('✓ [通过] 12. 防误报改文回归测试（同图 CDN 签名去重 + 建档前历史编辑静默回填 + 真实编辑精准记录）');
 
+    // ------------------------------------------------------------------
+    // 测试 13：云端在线时本地自动待机（不启动全量检查、停止一切自动倒计时、手动检查防风控二次确认、云端下线自动兜底）
+    // ------------------------------------------------------------------
+    const remoteDb13 = new MonitorDatabase(':memory:');
+    const localDb13 = new MonitorDatabase(':memory:');
+    const localOnlyDb13 = new MonitorDatabase(':memory:');
+    const remoteScheduler13 = new MonitorScheduler(remoteDb13, {
+      ...testConfig,
+      port: 3002,
+      headless: true,
+    });
+    let remoteServer13: ReturnType<typeof serve> | null = null;
+    let localScheduler13: MonitorScheduler | null = null;
+    let localOnlyScheduler13: MonitorScheduler | null = null;
+    try {
+      const remoteApp13 = createWebApp(remoteDb13, remoteScheduler13);
+      const remotePort13 = await new Promise<number>((resolve) => {
+        remoteServer13 = serve(
+          { fetch: remoteApp13.fetch, hostname: '127.0.0.1', port: 0 },
+          (info) => resolve(info.port)
+        );
+      });
+      const remoteUrl13 = `http://127.0.0.1:${remotePort13}`;
+
+      // 13.1 远端 /api/health 应包含 instanceId 与 schedulerMode
+      const rHealth13 = await fetch(`${remoteUrl13}/api/health`);
+      assert.equal(rHealth13.status, 200);
+      const healthJson13 = (await rHealth13.json()) as {
+        ok: boolean;
+        status: string;
+        instanceId?: string;
+        schedulerMode?: string;
+      };
+      assert.equal(healthJson13.ok, true);
+      assert.equal(healthJson13.status, 'up');
+      assert.ok(healthJson13.instanceId, '/api/health 应暴露 instanceId');
+      assert.ok(healthJson13.schedulerMode, '/api/health 应暴露 schedulerMode');
+
+      // 13.2 本地配置了云端地址且云端在线：start() 后进入 PAUSED_CLOUD_ONLINE，零倒计时、不触发自动全量检查
+      localScheduler13 = new MonitorScheduler(localDb13, {
+        ...testConfig,
+        cloudSyncUrl: remoteUrl13,
+      });
+      const localApp13 = createWebApp(localDb13, localScheduler13);
+      localScheduler13.start();
+      const probedOnline = await localScheduler13.probeCloudServerStatus({ initialStartup: true });
+      assert.equal(probedOnline, true, '远端在线时探活必须返回 true');
+
+      const stOnline = localScheduler13.getStatus();
+      assert.equal(stOnline.cloudOnline, true, 'cloudOnline 应为 true');
+      assert.equal(stOnline.mode, 'PAUSED_CLOUD_ONLINE', '云端在线时本地必须自动切入 PAUSED_CLOUD_ONLINE 待机态');
+      assert.equal(stOnline.nextRunAt, null, '云端在线时必须停止本地一切自动化倒计时（nextRunAt 必须为 null）');
+      assert.equal(stOnline.nextRunDelayMs, null, '云端在线时 nextRunDelayMs 必须为 null');
+      assert.equal(stOnline.nextFullScanAt, null, '云端在线时 nextFullScanAt 必须为 null');
+
+      // 13.3 自动/非手动 runOnce 必须被拦截，绝不自动启动全量检查
+      const blockedAuto = await localScheduler13.runOnce('FULL_SCAN');
+      assert.equal(blockedAuto.ok, false, '云端在线待机态下非手动 runOnce 必须被拦截');
+
+      // 13.4 手动 POST /api/actions/run-now 未传 force 时必须返回 requiresConfirm=true 触发前端弹窗提醒
+      const rGuardFull = await localApp13.request('/api/actions/run-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullScan: true }),
+      });
+      assert.equal(rGuardFull.status, 200);
+      const guardJson = (await rGuardFull.json()) as { ok: boolean; requiresConfirm?: boolean; message?: string };
+      assert.equal(guardJson.ok, false, '云端在线未确认 force 时手动全量检查不得直接放行');
+      assert.equal(guardJson.requiresConfirm, true, '必须返回 requiresConfirm=true 以便前端弹出风控确认窗');
+
+      // 13.5 未传 overrideCloudStandby 的 resume 必须保持云端待机
+      const rResumeNoOverride = await localApp13.request('/api/actions/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rResumeNoOverride.status, 200);
+      assert.equal(
+        localScheduler13.getStatus().mode,
+        'PAUSED_CLOUD_ONLINE',
+        '未显式确认 overrideCloudStandby 时不应破坏云端待机态'
+      );
+
+      // 13.6 云端手动暂停后，探活识别为未在运行，本地无缝自动接管恢复倒计时
+      remoteScheduler13.pauseManual();
+      const probedAfterRemotePause = await localScheduler13.probeCloudServerStatus();
+      assert.equal(probedAfterRemotePause, false, '云端处于 PAUSED_MANUAL 时探活应视为云端未运行');
+      const stRecovered = localScheduler13.getStatus();
+      assert.equal(stRecovered.cloudOnline, false);
+      assert.notEqual(stRecovered.mode, 'PAUSED_CLOUD_ONLINE', '云端暂停后本地应自动退出待机态');
+      assert.ok(stRecovered.nextRunAt !== null, '云端暂停后本地应自动恢复监控倒计时');
+
+      // 13.7 纯本地用户（未配置 cloudSyncUrl）完全不受任何影响
+      localOnlyScheduler13 = new MonitorScheduler(localOnlyDb13, {
+        ...testConfig,
+        cloudSyncUrl: '',
+      });
+      localOnlyScheduler13.start();
+      const stLocalOnly = localOnlyScheduler13.getStatus();
+      assert.equal(stLocalOnly.cloudOnline, false);
+      assert.notEqual(stLocalOnly.mode, 'PAUSED_CLOUD_ONLINE');
+      assert.ok(stLocalOnly.nextRunAt !== null, '纯本地用户启动后应立即进入正常本地监控倒计时');
+    } finally {
+      localScheduler13?.stop();
+      localOnlyScheduler13?.stop();
+      remoteScheduler13.stop();
+      if (remoteServer13) {
+        await new Promise<void>((resolve) => remoteServer13!.close(() => resolve()));
+      }
+      localDb13.close();
+      localOnlyDb13.close();
+      remoteDb13.close();
+    }
+    console.log('✓ [通过] 13. 云端在线本地自动待机（停倒计时、禁自动全量、手动弹窗二次确认、云端下线无缝兜底）');
+
     console.log('==============================================================');
-    console.log('  全部 12 大核心测试场景 100% 通过！');
+    console.log('  全部 13 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

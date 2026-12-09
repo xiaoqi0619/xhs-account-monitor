@@ -18,6 +18,7 @@ import {
   isHeadlessServerEnv,
   isInNightModeWindow,
   loadConfig,
+  normalizePublicBaseUrl,
   nowIso,
   resolveDashboardBaseUrl,
 } from '../shared/utils.ts';
@@ -72,6 +73,13 @@ export class MonitorScheduler {
   private patrolTimer: ReturnType<typeof setTimeout> | null = null;
   private countdownWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private midnightTickTimer: ReturnType<typeof setInterval> | null = null;
+  private cloudProbeTimer: ReturnType<typeof setInterval> | null = null;
+  private cloudProbePromise: Promise<boolean> | null = null;
+  private cloudOnline = false;
+  private cloudCheckedAt: string | null = null;
+  private cloudRemoteMode: string | null = null;
+  private cloudStandbyOverridden = false;
+  private localInstanceId: string | null = null;
   private reconcilingLock = false;
   private pendingTargetSwitch = false;
 
@@ -102,6 +110,146 @@ export class MonitorScheduler {
     return this.config;
   }
 
+  setLocalInstanceId(id: string): void {
+    this.localInstanceId = id;
+  }
+
+  private getRemoteCloudSyncUrl(): string {
+    if (isHeadlessServerEnv()) return '';
+    const base = normalizePublicBaseUrl(this.config.cloudSyncUrl);
+    if (!base) return '';
+    try {
+      const u = new URL(base);
+      const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+      if (
+        (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+        port === String(this.config.port || 3000)
+      ) {
+        return '';
+      }
+      return base;
+    } catch {
+      return '';
+    }
+  }
+
+  private clearPatrolTimerAndCountdown(): void {
+    if (this.patrolTimer) {
+      clearTimeout(this.patrolTimer);
+      this.patrolTimer = null;
+    }
+    this.nextRunAt = null;
+    this.nextRunKind = null;
+    this.nextRunDelayMs = null;
+    this.nextFullScanAtMs = null;
+  }
+
+  private enterCloudStandbyMode(): void {
+    this.clearPatrolTimerAndCountdown();
+    this.mode = 'PAUSED_CLOUD_ONLINE';
+    this.progressText = '检测到云端服务器在线运行，本地已停止自动监控与倒计时';
+  }
+
+  private startLocalAutomation(delayMs = 1500): void {
+    if (!this.config.targetProfileUrl) {
+      this.mode = 'IDLE';
+      this.progressText = '尚未填写监控目标链接';
+      this.clearPatrolTimerAndCountdown();
+      return;
+    }
+    this.mode = this.getQuietBaseMode();
+    this.progressText = '准备就绪，即将开始检查...';
+    const targetUid = this.getTargetUid();
+    const lastFull = targetUid ? this.db.getMeta(`last_full_audit_at:${targetUid}`) : null;
+    if (lastFull) {
+      const elapsed = Date.now() - new Date(lastFull).getTime();
+      const targetFullGap = this.randomRangeMinutesMs(
+        this.config.fullScanMinMinutes,
+        this.config.fullScanMaxMinutes
+      );
+      this.nextFullScanAtMs =
+        elapsed >= targetFullGap ? Date.now() + delayMs : new Date(lastFull).getTime() + targetFullGap;
+    } else {
+      this.nextFullScanAtMs = this.computeNextFullScanMs();
+    }
+    this.scheduleNext(delayMs);
+  }
+
+  /**
+   * 探测已配置的云端服务器是否正在线运行：
+   * - 仅在本地桌面端且已配置有效 cloudSyncUrl 时运行；
+   * - 检测到云端在线（且非手动暂停态）时，立即停止本地一切自动化倒计时与全量检查，避免两端同时访问小红书触发风控。
+   */
+  async probeCloudServerStatus(opts?: { initialStartup?: boolean }): Promise<boolean> {
+    const cloudUrl = this.getRemoteCloudSyncUrl();
+    if (!cloudUrl) {
+      const wasOnline = this.cloudOnline;
+      this.cloudOnline = false;
+      this.cloudRemoteMode = null;
+      this.cloudCheckedAt = null;
+      this.cloudStandbyOverridden = false;
+      if (opts?.initialStartup) {
+        this.startLocalAutomation(1500);
+      } else if (wasOnline && this.mode === 'PAUSED_CLOUD_ONLINE' && !this.isRunningNow) {
+        this.startLocalAutomation(2000);
+      }
+      return false;
+    }
+
+    if (this.cloudProbePromise) {
+      return this.cloudProbePromise;
+    }
+    const task = (async () => {
+      let online = false;
+      let remoteMode: string | null = null;
+      try {
+        const res = await fetch(`${cloudUrl}/api/health`, {
+          signal: AbortSignal.timeout(3500),
+        });
+        if (res.ok) {
+          const json = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            status?: string;
+            instanceId?: string;
+            schedulerMode?: string;
+          };
+          const isSelf = Boolean(
+            this.localInstanceId && json.instanceId && json.instanceId === this.localInstanceId
+          );
+          if (!isSelf && json.ok === true && json.status === 'up') {
+            remoteMode = typeof json.schedulerMode === 'string' ? json.schedulerMode : null;
+            // 云端未手动暂停时均视为云端在线运行
+            online = remoteMode !== 'PAUSED_MANUAL';
+          }
+        }
+      } catch {
+        online = false;
+      }
+
+      this.cloudOnline = online;
+      this.cloudRemoteMode = remoteMode;
+      this.cloudCheckedAt = nowIso();
+
+      if (online) {
+        if (!this.cloudStandbyOverridden && !this.isRunningNow && this.mode !== 'PAUSED_MANUAL') {
+          this.enterCloudStandbyMode();
+        }
+      } else {
+        this.cloudStandbyOverridden = false;
+        if (opts?.initialStartup) {
+          this.startLocalAutomation(1500);
+        } else if (this.mode === 'PAUSED_CLOUD_ONLINE' && !this.isRunningNow) {
+          this.startLocalAutomation(2000);
+        }
+      }
+      return online;
+    })().finally(() => {
+      this.cloudProbePromise = null;
+    });
+    this.cloudProbePromise = task;
+    return task;
+  }
+
   reloadConfig(newConfig: AppConfig): void {
     const oldUrl = this.config.targetProfileUrl;
     const oldUid = extractUserIdFromProfileUrl(oldUrl);
@@ -115,23 +263,37 @@ export class MonitorScheduler {
       this.config.burstMinMinutes !== newConfig.burstMinMinutes ||
       this.config.burstMaxMinutes !== newConfig.burstMaxMinutes ||
       this.config.nightModeEnabled !== newConfig.nightModeEnabled;
+    const oldCloudUrl = this.config.cloudSyncUrl;
     this.config = newConfig;
     this.collector.updateConfig(newConfig);
     this.notifier = new NotificationHub(newConfig);
 
+    if (oldCloudUrl !== newConfig.cloudSyncUrl) {
+      this.cloudStandbyOverridden = false;
+      void this.probeCloudServerStatus();
+    }
+
     if (!this.config.targetProfileUrl) {
-      if (this.patrolTimer) {
-        clearTimeout(this.patrolTimer);
-        this.patrolTimer = null;
-      }
+      this.clearPatrolTimerAndCountdown();
       this.mode = 'IDLE';
       this.burstRemaining = 0;
       this.recentChangedNoteIds = [];
-      this.nextRunAt = null;
-      this.nextRunKind = null;
-      this.nextRunDelayMs = null;
       this.nextFullScanAtMs = null;
       this.progressText = '尚未填写监控目标链接';
+      return;
+    }
+
+    if (this.mode === 'PAUSED_CLOUD_ONLINE' || (this.cloudOnline && !this.cloudStandbyOverridden)) {
+      if (targetSwitched) {
+        this.burstRemaining = 0;
+        this.recentChangedNoteIds = [];
+        this.nextFullScanAtMs = null;
+        this.lastError = null;
+        this.lastChangesCount = 0;
+      }
+      if (!this.isRunningNow) {
+        this.enterCloudStandbyMode();
+      }
       return;
     }
 
@@ -206,31 +368,35 @@ export class MonitorScheduler {
       }, 1000);
     }
 
+    if (!this.cloudProbeTimer && !isHeadlessServerEnv()) {
+      // 每 30 秒后台复核一次云端在线状态：云端上线立即切本地待机，云端离线自动无缝兜底
+      this.cloudProbeTimer = setInterval(() => {
+        if (this.getRemoteCloudSyncUrl()) {
+          void this.probeCloudServerStatus();
+        }
+      }, 30_000);
+    }
+
     if (!this.config.targetProfileUrl) {
       this.mode = 'IDLE';
       this.progressText = '尚未填写监控目标链接';
-      this.nextRunAt = null;
-      this.nextRunKind = null;
-      this.nextRunDelayMs = null;
+      this.clearPatrolTimerAndCountdown();
+      if (this.getRemoteCloudSyncUrl()) {
+        void this.probeCloudServerStatus();
+      }
       return;
     }
 
-    this.mode = this.getQuietBaseMode();
-    this.progressText = '准备就绪，即将开始检查...';
-    const targetUid = this.getTargetUid();
-    const lastFull = targetUid ? this.db.getMeta(`last_full_audit_at:${targetUid}`) : null;
-    if (lastFull) {
-      const elapsed = Date.now() - new Date(lastFull).getTime();
-      const targetFullGap = this.randomRangeMinutesMs(
-        this.config.fullScanMinMinutes,
-        this.config.fullScanMaxMinutes
-      );
-      this.nextFullScanAtMs =
-        elapsed >= targetFullGap ? Date.now() + 1500 : new Date(lastFull).getTime() + targetFullGap;
-    } else {
-      this.nextFullScanAtMs = this.computeNextFullScanMs();
+    // 本地桌面端且配置了云端地址：先探活云端服务器，在线则绝不启动首次/全量检查与一切自动倒计时
+    if (this.getRemoteCloudSyncUrl()) {
+      this.clearPatrolTimerAndCountdown();
+      this.mode = 'PAUSED_CLOUD_ONLINE';
+      this.progressText = '正在检测云端服务器运行状态...';
+      void this.probeCloudServerStatus({ initialStartup: true });
+      return;
     }
-    this.scheduleNext(1500);
+
+    this.startLocalAutomation(1500);
   }
 
   stop(): void {
@@ -246,27 +412,33 @@ export class MonitorScheduler {
       clearInterval(this.midnightTickTimer);
       this.midnightTickTimer = null;
     }
+    if (this.cloudProbeTimer) {
+      clearInterval(this.cloudProbeTimer);
+      this.cloudProbeTimer = null;
+    }
     this.nextRunAt = null;
     this.nextRunKind = null;
     this.nextRunDelayMs = null;
   }
 
   pauseManual(): void {
-    if (this.patrolTimer) {
-      clearTimeout(this.patrolTimer);
-      this.patrolTimer = null;
-    }
+    this.clearPatrolTimerAndCountdown();
+    this.cloudStandbyOverridden = false;
     this.mode = 'PAUSED_MANUAL';
-    this.nextRunAt = null;
-    this.nextRunKind = null;
-    this.nextRunDelayMs = null;
     this.progressText = '已暂停定时监控';
   }
 
-  resume(): void {
+  resume(opts?: { overrideCloudStandby?: boolean }): void {
     if (!this.config.targetProfileUrl) {
       this.mode = 'IDLE';
       return;
+    }
+    if (this.cloudOnline && !opts?.overrideCloudStandby) {
+      this.enterCloudStandbyMode();
+      return;
+    }
+    if (opts?.overrideCloudStandby && this.cloudOnline) {
+      this.cloudStandbyOverridden = true;
     }
     this.mode = this.burstRemaining > 0 ? 'BURST' : this.getQuietBaseMode();
     this.lastError = null;
@@ -297,6 +469,9 @@ export class MonitorScheduler {
       lastChangesCount: this.lastChangesCount,
       isHeadlessServer: isHeadlessServerEnv(),
       authEnabled: Boolean(getWebAuthPassword()),
+      cloudOnline: this.cloudOnline,
+      cloudCheckedAt: this.cloudCheckedAt,
+      cloudRemoteMode: this.cloudRemoteMode,
     };
   }
 
@@ -416,7 +591,12 @@ export class MonitorScheduler {
       clearTimeout(this.patrolTimer);
       this.patrolTimer = null;
     }
-    if (this.mode === 'PAUSED_MANUAL' || this.mode === 'PAUSED_AUTH' || this.mode === 'IDLE') {
+    if (
+      this.mode === 'PAUSED_MANUAL' ||
+      this.mode === 'PAUSED_AUTH' ||
+      this.mode === 'PAUSED_CLOUD_ONLINE' ||
+      this.mode === 'IDLE'
+    ) {
       this.nextRunAt = null;
       this.nextRunKind = null;
       this.nextRunDelayMs = null;
@@ -504,7 +684,11 @@ export class MonitorScheduler {
   /**
    * 执行单轮巡视（自动判定是否属于首次运行全量存档 BASELINE / 定期全量对账 FULL_AUDIT / 常规巡视 PATROL）
    */
-  async runOnce(forceMode?: CollectMode, priorityNoteIds?: string[]): Promise<{
+  async runOnce(
+    forceMode?: CollectMode,
+    priorityNoteIds?: string[],
+    opts?: { isManual?: boolean }
+  ): Promise<{
     ok: boolean;
     message: string;
   }> {
@@ -514,6 +698,16 @@ export class MonitorScheduler {
     if (!this.config.targetProfileUrl) {
       return { ok: false, message: '请先在设置中填写目标小红书主页链接' };
     }
+    if (
+      !opts?.isManual &&
+      (this.mode === 'PAUSED_CLOUD_ONLINE' || (this.cloudOnline && !this.cloudStandbyOverridden))
+    ) {
+      this.enterCloudStandbyMode();
+      return { ok: false, message: '云端服务器正在运行，已跳过本地自动检查' };
+    }
+
+    const startedFromCloudStandby =
+      this.mode === 'PAUSED_CLOUD_ONLINE' || (this.cloudOnline && !this.cloudStandbyOverridden);
 
     if (this.patrolTimer) {
       clearTimeout(this.patrolTimer);
@@ -764,11 +958,26 @@ export class MonitorScheduler {
         ? `首次备份完成：共保存 ${summary.notesProcessed} 篇笔记、${summary.commentsProcessed} 条评论`
         : `${modeDesc}完成（发现 ${summary.events.length} 项变动）`;
 
+      if (startedFromCloudStandby || (this.cloudOnline && !this.cloudStandbyOverridden)) {
+        this.clearPatrolTimerAndCountdown();
+        this.mode = 'PAUSED_CLOUD_ONLINE';
+        this.progressText = summary.isBaselineRun
+          ? `首次备份完成（共 ${summary.notesProcessed} 篇笔记）· 云端在线，本地继续保持待机`
+          : `${modeDesc}完成（发现 ${summary.events.length} 项变动）· 云端在线，本地继续保持待机`;
+        return { ok: true, message: this.progressText };
+      }
+
       this.scheduleNext();
       return { ok: true, message: this.progressText };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
+      if (startedFromCloudStandby || (this.cloudOnline && !this.cloudStandbyOverridden)) {
+        this.clearPatrolTimerAndCountdown();
+        this.mode = 'PAUSED_CLOUD_ONLINE';
+        this.progressText = `手动检查出错：${msg}`;
+        return { ok: false, message: msg };
+      }
       this.mode = this.previousModeBeforeRun;
       this.progressText = `运行出错：${msg}`;
       const needBase = !this.db.isBaselineCompletedForUser(this.getTargetUid());
@@ -776,10 +985,16 @@ export class MonitorScheduler {
       return { ok: false, message: msg };
     } finally {
       this.isRunningNow = false;
-      if (this.pendingTargetSwitch && this.config.targetProfileUrl) {
+      if (
+        this.pendingTargetSwitch &&
+        this.config.targetProfileUrl &&
+        !(this.cloudOnline && !this.cloudStandbyOverridden)
+      ) {
         this.pendingTargetSwitch = false;
         this.mode = this.getQuietBaseMode();
         this.scheduleNext(1500);
+      } else {
+        this.pendingTargetSwitch = false;
       }
     }
   }
@@ -790,7 +1005,13 @@ export class MonitorScheduler {
    */
   private async checkMidnightSummaryWindow(): Promise<void> {
     if (this.reconcilingLock || this.isRunningNow) return;
-    if (this.mode === 'PAUSED_AUTH' || this.mode === 'IDLE') return;
+    if (
+      this.mode === 'PAUSED_AUTH' ||
+      this.mode === 'PAUSED_CLOUD_ONLINE' ||
+      this.mode === 'IDLE'
+    ) {
+      return;
+    }
 
     const now = new Date();
     const curHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(

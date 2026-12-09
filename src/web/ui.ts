@@ -504,6 +504,36 @@ export function renderDashboardHtml(): string {
     }
     .alert-strip-text svg { color: var(--danger); width: 15px; height: 15px; flex-shrink: 0; }
 
+    /* Cloud Online Standby Box (only shown on local desktop when cloud server is online) */
+    .cloud-strip {
+      margin: 14px 24px 0;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--ok-soft);
+      border: 1px solid rgba(63, 185, 80, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      flex-wrap: wrap;
+    }
+    .cloud-strip-text {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-primary);
+      min-width: 0;
+    }
+    .cloud-strip-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.22);
+      flex-shrink: 0;
+    }
+
     /* Content Canvas */
     .content {
       padding: 20px 24px 40px;
@@ -1869,6 +1899,7 @@ export function renderDashboardHtml(): string {
         flex-wrap: wrap;
       }
       .topbar-actions { flex-wrap: wrap; }
+      .alert-strip, .cloud-strip { margin: 12px 14px 0; }
       .content { padding: 14px 14px 32px; }
       .search-wrap { flex: 1; min-width: 150px; max-width: 100%; }
       .search-input,
@@ -1987,6 +2018,15 @@ export function renderDashboardHtml(): string {
           <span id="authAlertText">需要登录或安全验证</span>
         </div>
         <button type="button" class="btn btn-danger" onclick="openLogin()">重新扫码登录</button>
+      </div>
+
+      <!-- Cloud Online Standby Box (only shown on local desktop when cloud server is running) -->
+      <div class="cloud-strip hidden" id="cloudOnlineStrip" role="status">
+        <div class="cloud-strip-text">
+          <span class="cloud-strip-dot"></span>
+          <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
+        </div>
+        <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
       </div>
 
       <main class="content">
@@ -2801,7 +2841,8 @@ export function renderDashboardHtml(): string {
       BURST: ['高频监控', 'warn'],
       RUNNING: ['检查中', 'accent'],
       PAUSED_MANUAL: ['已暂停', 'danger'],
-      PAUSED_AUTH: ['需要登录', 'danger']
+      PAUSED_AUTH: ['需要登录', 'danger'],
+      PAUSED_CLOUD_ONLINE: ['云端在线', 'ok']
     };
 
     let serverClockOffsetMs = 0;
@@ -2856,6 +2897,20 @@ export function renderDashboardHtml(): string {
 
       card.classList.remove('running');
       barEl.className = 'countdown-bar-fill';
+      const nextFullPill = document.getElementById('cdNextFullPill');
+
+      if (st.mode === 'PAUSED_CLOUD_ONLINE') {
+        dot.className = 'runtime-dot ok';
+        lbl.textContent = '云端服务器在线';
+        exactEl.textContent = '本地已待机';
+        subEl.textContent = st.progressText || '检测到云端服务器在线运行，已停止本地一切自动化倒计时';
+        timerEl.textContent = '云端托管';
+        timerEl.className = 'countdown-timer mono muted';
+        barEl.style.width = '0%';
+        if (nextFullPill) nextFullPill.classList.add('hidden');
+        if (sideShort) sideShort.textContent = '待机';
+        return;
+      }
 
       if (st.mode === 'PAUSED_MANUAL' || st.mode === 'PAUSED_AUTH' || st.mode === 'IDLE' || !st.nextRunAt) {
         dot.className = 'runtime-dot ' + (mInfo[1] || '');
@@ -2865,6 +2920,7 @@ export function renderDashboardHtml(): string {
         timerEl.textContent = '--:--';
         timerEl.className = 'countdown-timer mono muted';
         barEl.style.width = '0%';
+        if (nextFullPill) nextFullPill.classList.add('hidden');
         if (sideShort) sideShort.textContent = st.mode === 'IDLE' ? '-' : '暂停';
         return;
       }
@@ -2892,7 +2948,6 @@ export function renderDashboardHtml(): string {
       lbl.textContent = (st.nextRunKind && kindLabelMap[st.nextRunKind]) || (st.mode === 'BURST' ? '下次高频监控' : (st.mode === 'NIGHT' ? '夜间主页监控' : '下次监控'));
       exactEl.textContent = fmtClockHMS(st.nextRunAt);
 
-      const nextFullPill = document.getElementById('cdNextFullPill');
       if (nextFullPill) {
         if (st.nextRunKind === 'PROFILE_LIGHT' && st.nextFullScanAt) {
           nextFullPill.textContent = '全量 ' + fmtClockHMS(st.nextFullScanAt).slice(0, 5);
@@ -3131,7 +3186,10 @@ export function renderDashboardHtml(): string {
         tickCountdown();
 
         const pauseBtn = document.getElementById('pauseResumeBtn');
-        pauseBtn.textContent = st.mode && st.mode.startsWith('PAUSED') ? '继续' : '暂停';
+        pauseBtn.textContent =
+          st.mode === 'PAUSED_CLOUD_ONLINE'
+            ? '恢复本地'
+            : (st.mode && st.mode.startsWith('PAUSED') ? '继续' : '暂停');
 
         // Auth Alert Strip
         const authStrip = document.getElementById('authAlertStrip');
@@ -3140,6 +3198,23 @@ export function renderDashboardHtml(): string {
           authStrip.classList.remove('hidden');
         } else {
           authStrip.classList.add('hidden');
+        }
+
+        // Cloud Online Standby Box
+        const cloudStrip = document.getElementById('cloudOnlineStrip');
+        const cloudText = document.getElementById('cloudOnlineText');
+        if (cloudStrip) {
+          if (st.cloudOnline && !st.isHeadlessServer) {
+            if (cloudText) {
+              cloudText.textContent =
+                st.mode === 'PAUSED_CLOUD_ONLINE'
+                  ? '云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控'
+                  : '云端服务器在线运行中 · 请注意避免本地与云端同时访问小红书触发风控';
+            }
+            cloudStrip.classList.remove('hidden');
+          } else {
+            cloudStrip.classList.add('hidden');
+          }
         }
 
         // Onboarding vs Active Profile
@@ -4237,28 +4312,92 @@ export function renderDashboardHtml(): string {
     }
 
     async function runNow() {
+      const isCloudOnline = Boolean(currentState && currentState.status && currentState.status.cloudOnline);
+      if (isCloudOnline) {
+        const confirmed = await askConfirm(
+          '云端服务器正在运行',
+          '检测到云端服务器当前在线运行。若在本地手动执行立即检查，会导致两端同时访问小红书，容易触发异地风控或登录态失效。确定仍要在本地检查吗？',
+          '仍然检查'
+        );
+        if (!confirmed) return;
+      }
       const res = await fetch('/api/actions/run-now', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({ force: isCloudOnline })
       }).then(function(r) { return r.json(); });
-      showToast(res.message || '已开始检查主页动态', 'ok');
+      if (res && res.requiresConfirm) {
+        const confirmed2 = await askConfirm(
+          '云端服务器正在运行',
+          res.message || '检测到云端服务器正在运行，两端同时运行容易触发风控。确定仍要在本地执行检查吗？',
+          '仍然检查'
+        );
+        if (!confirmed2) return;
+        const forced = await fetch('/api/actions/run-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: true })
+        }).then(function(r) { return r.json(); });
+        showToast(forced.message || '已开始检查主页动态', forced.ok === false ? 'warn' : 'ok');
+        setTimeout(loadOverview, 500);
+        return;
+      }
+      showToast(res.message || '已开始检查主页动态', res.ok === false ? 'warn' : 'ok');
       setTimeout(loadOverview, 500);
     }
 
     async function runFullScan() {
+      const isCloudOnline = Boolean(currentState && currentState.status && currentState.status.cloudOnline);
+      if (isCloudOnline) {
+        const confirmed = await askConfirm(
+          '云端服务器正在运行',
+          '检测到云端服务器当前在线运行。若在本地手动执行「检查全部笔记」，会导致两端同时访问小红书，容易触发风控或登录态失效。确定仍要在本地运行吗？',
+          '仍然检查'
+        );
+        if (!confirmed) return;
+      }
       const res = await fetch('/api/actions/run-now', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullScan: true })
+        body: JSON.stringify({ fullScan: true, force: isCloudOnline })
       }).then(function(r) { return r.json(); });
-      showToast(res.message || '已开始检查全部笔记', 'ok');
+      if (res && res.requiresConfirm) {
+        const confirmed2 = await askConfirm(
+          '云端服务器正在运行',
+          res.message || '检测到云端服务器正在运行，两端同时运行容易触发风控。确定仍要在本地检查全部笔记吗？',
+          '仍然检查'
+        );
+        if (!confirmed2) return;
+        const forced = await fetch('/api/actions/run-now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullScan: true, force: true })
+        }).then(function(r) { return r.json(); });
+        showToast(forced.message || '已开始检查全部笔记', forced.ok === false ? 'warn' : 'ok');
+        setTimeout(loadOverview, 500);
+        return;
+      }
+      showToast(res.message || '已开始检查全部笔记', res.ok === false ? 'warn' : 'ok');
       setTimeout(loadOverview, 500);
     }
 
     async function togglePause() {
-      const isPaused = currentState && currentState.status && currentState.status.mode && currentState.status.mode.startsWith('PAUSED');
-      await fetch(isPaused ? '/api/actions/resume' : '/api/actions/pause', { method: 'POST' });
+      const st = (currentState && currentState.status) || {};
+      const isPaused = Boolean(st.mode && st.mode.startsWith('PAUSED'));
+      const isCloudOnline = Boolean(st.cloudOnline);
+      if (isPaused && isCloudOnline) {
+        const confirmed = await askConfirm(
+          '云端服务器正在运行',
+          '云端当前已在线监控，恢复本地定时监控会导致两端同时自动巡检，容易触发风控与重复推送。确定仍要恢复本地定时监控吗？',
+          '仍然恢复'
+        );
+        if (!confirmed) return;
+      }
+      await fetch(isPaused ? '/api/actions/resume' : '/api/actions/pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isPaused ? { overrideCloudStandby: isCloudOnline } : {})
+      });
       showToast(isPaused ? '已继续定时监控' : '已暂停定时监控', isPaused ? 'ok' : 'warn');
       loadOverview();
     }

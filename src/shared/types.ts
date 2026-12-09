@@ -596,7 +596,8 @@ export type SchedulerMode =
   | 'BURST'
   | 'RUNNING'
   | 'PAUSED_MANUAL'
-  | 'PAUSED_AUTH';
+  | 'PAUSED_AUTH'
+  | 'PAUSED_CLOUD_ONLINE';
 
 export interface RuntimeStatus {
   mode: SchedulerMode;
@@ -620,6 +621,12 @@ export interface RuntimeStatus {
   isHeadlessServer?: boolean;
   /** 是否开启了公网访问密码锁 */
   authEnabled?: boolean;
+  /** 本地端是否检测到已配置的云端服务器正在线运行（在线时本地自动暂停定时监控与倒计时） */
+  cloudOnline?: boolean;
+  /** 最近一次探测云端服务器在线状态的时刻 */
+  cloudCheckedAt?: string | null;
+  /** 云端服务器当前所处的调度状态 */
+  cloudRemoteMode?: string | null;
 }
 
 export interface WebQrLoginState {
