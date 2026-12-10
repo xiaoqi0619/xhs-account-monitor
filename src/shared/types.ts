@@ -668,7 +668,8 @@ export interface CloudBrowserState {
   frameDataUrl: string | null;
   viewportWidth: number;
   viewportHeight: number;
-  hasFileInput: boolean;
+  /** 是否已进入小红书创作者发帖页且检测到文件上传框 */
+  canUploadPost: boolean;
   updatedAt: string;
 }
 
@@ -690,7 +691,6 @@ export type CloudBrowserInputAction =
     }
   | { type: 'navigate'; url: string }
   | { type: 'back' }
-  | { type: 'forward' }
   | { type: 'refresh' };
 
 export interface CloudBrowserUploadFile {

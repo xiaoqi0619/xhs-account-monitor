@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import {
+  isCloudBrowserPublishPageUrl,
   orderNotesForInspection,
   parseImportedCookiesInput,
   sanitizeCloudBrowserUrl,
@@ -2374,6 +2375,21 @@ async function runSelfTest(): Promise<void> {
       sanitizeCloudBrowserUrl('creator.xiaohongshu.com/publish/publish'),
       'https://creator.xiaohongshu.com/publish/publish',
       '无协议前缀的合法域名应自动补全 https://'
+    );
+    assert.equal(
+      isCloudBrowserPublishPageUrl('https://creator.xiaohongshu.com/publish/publish?target=image'),
+      true,
+      '创作者发帖页应识别为可上传发帖页面'
+    );
+    assert.equal(
+      isCloudBrowserPublishPageUrl('https://creator.xiaohongshu.com/login'),
+      false,
+      '创作者登录页尚未进入发帖页，不应解锁上传按钮'
+    );
+    assert.equal(
+      isCloudBrowserPublishPageUrl('https://www.xiaohongshu.com/explore'),
+      false,
+      '发现首页不应解锁上传图片发帖按钮'
     );
 
     const rCbStatus = await app.request('/api/cloud-browser/status');

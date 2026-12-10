@@ -568,8 +568,6 @@ export function createWebApp(
       action = { type: 'navigate', url: String(body.url || '') };
     } else if (rawType === 'back') {
       action = { type: 'back' };
-    } else if (rawType === 'forward') {
-      action = { type: 'forward' };
     } else {
       action = { type: 'refresh' };
     }

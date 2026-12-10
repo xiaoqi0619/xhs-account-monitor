@@ -499,6 +499,20 @@ export function sanitizeCloudBrowserUrl(raw?: string): string {
   }
 }
 
+export function isCloudBrowserPublishPageUrl(rawUrl?: string): boolean {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    const host = u.hostname.toLowerCase();
+    const pathname = u.pathname.toLowerCase();
+    return (
+      host === 'creator.xiaohongshu.com' &&
+      (pathname.includes('/publish') || pathname.includes('/new/note-manager'))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class XhsCollector {
   private config: AppConfig;
   private qrCancelRequested = false;
@@ -541,7 +555,7 @@ export class XhsCollector {
     frameDataUrl: null,
     viewportWidth: 1366,
     viewportHeight: 880,
-    hasFileInput: false,
+    canUploadPost: false,
     updatedAt: nowIso(),
   };
 
@@ -595,6 +609,18 @@ export class XhsCollector {
     }, 30_000);
   }
 
+  private async detectFileInputOnPage(page: Page): Promise<boolean> {
+    try {
+      for (const frame of [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())]) {
+        const cnt = await frame.locator('input[type="file"]').count().catch(() => 0);
+        if (cnt > 0) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   private async captureCloudBrowserFrame(page: Page, quality = 74): Promise<void> {
     if (this.cloudBrowserShotInFlight) return;
     this.cloudBrowserShotInFlight = true;
@@ -602,9 +628,8 @@ export class XhsCollector {
       if (page.isClosed()) return;
       const buf = await page.screenshot({ type: 'jpeg', quality });
       const curUrl = page.url();
-      const hasFileInput = await page
-        .evaluate(() => Boolean(document.querySelector('input[type="file"]')))
-        .catch(() => false);
+      const canUploadPost =
+        isCloudBrowserPublishPageUrl(curUrl) && (await this.detectFileInputOnPage(page));
       if (curUrl && /^https?:\/\//i.test(curUrl)) {
         this.cloudBrowserLastUrl = curUrl;
       }
@@ -613,7 +638,7 @@ export class XhsCollector {
         ...this.cloudBrowserState,
         currentUrl: curUrl || this.cloudBrowserLastUrl,
         frameDataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
-        hasFileInput,
+        canUploadPost,
         updatedAt: nowIso(),
       };
     } catch {
@@ -672,7 +697,7 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
-        hasFileInput: false,
+        canUploadPost: false,
         updatedAt: nowIso(),
       };
     }
@@ -720,7 +745,7 @@ export class XhsCollector {
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
         frameDataUrl: this.livePatrolFrameDataUrl || this.cloudBrowserState.frameDataUrl,
         message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
-        hasFileInput: false,
+        canUploadPost: false,
         updatedAt: nowIso(),
       };
       return {
@@ -779,7 +804,7 @@ export class XhsCollector {
       interactiveAllowed: false,
       currentUrl: targetUrl,
       message: '正在启动云端浏览器（复用监控小号登录态）...',
-      hasFileInput: false,
+      canUploadPost: false,
       updatedAt: nowIso(),
     };
 
@@ -806,6 +831,7 @@ export class XhsCollector {
         context.on('page', (newPage) => {
           bindTabLifecycle(newPage);
           this.cloudBrowserPage = newPage;
+          void newPage.bringToFront().catch(() => {});
           void newPage
             .waitForLoadState('domcontentloaded', { timeout: 15_000 })
             .then(() => {
@@ -886,7 +912,7 @@ export class XhsCollector {
         message: opts?.patrolProgressText
           ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
           : '监控巡检进行中（只读围观，结束后自动恢复操作）',
-        hasFileInput: false,
+        canUploadPost: false,
         updatedAt: nowIso(),
       };
     }
@@ -912,6 +938,67 @@ export class XhsCollector {
     return { ...this.cloudBrowserState };
   }
 
+  /**
+   * 远程页面公共交互内核（供「云端浏览器」与「完整扫码登录交互页」复用，零外部接口变化）
+   */
+  private async applyRemotePageInteraction(
+    page: Page,
+    action: CloudBrowserInputAction | WebQrInputAction,
+    opts?: { reloadOnRefresh?: boolean; useKeystrokeType?: boolean }
+  ): Promise<void> {
+    const vp = page.viewportSize() || { width: 1366, height: 880 };
+    if (action.type === 'click') {
+      const x = Math.max(2, Math.min(vp.width - 2, Math.round(Number(action.x) || 0)));
+      const y = Math.max(2, Math.min(vp.height - 2, Math.round(Number(action.y) || 0)));
+      await page.mouse.move(x, y, { steps: 2 });
+      await page.mouse.click(x, y);
+      await sleep(320);
+    } else if (action.type === 'wheel') {
+      const x = Math.max(2, Math.min(vp.width - 2, Math.round(Number(action.x) || 0)));
+      const y = Math.max(2, Math.min(vp.height - 2, Math.round(Number(action.y) || 0)));
+      const dy = Math.max(-1800, Math.min(1800, Math.round(Number(action.deltaY) || 0)));
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, dy);
+      await sleep(220);
+    } else if (action.type === 'type') {
+      const text = String(action.text || '');
+      if (text) {
+        if (opts?.useKeystrokeType) {
+          await page.keyboard.type(text.slice(0, 200), { delay: 40 });
+        } else {
+          // insertText 完整支持中文字符、标点与表情输入
+          await page.keyboard.insertText(text);
+        }
+        await sleep(220);
+      }
+    } else if (action.type === 'key') {
+      const allowedKeys = new Set([
+        'Backspace',
+        'Enter',
+        'Escape',
+        'Tab',
+        'ArrowLeft',
+        'ArrowRight',
+        'ArrowUp',
+        'ArrowDown',
+      ]);
+      if (allowedKeys.has(action.key)) {
+        await page.keyboard.press(action.key);
+        await sleep(220);
+      }
+    } else if (action.type === 'navigate') {
+      const safeUrl = sanitizeCloudBrowserUrl(action.url);
+      await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await sleep(550);
+    } else if (action.type === 'back') {
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
+      await sleep(380);
+    } else if (action.type === 'refresh' && opts?.reloadOnRefresh) {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
+      await sleep(600);
+    }
+  }
+
   async dispatchCloudBrowserInput(
     action: CloudBrowserInputAction
   ): Promise<{ ok: boolean; message?: string; state: CloudBrowserState }> {
@@ -935,44 +1022,13 @@ export class XhsCollector {
     this.cloudBrowserActionLock = true;
     try {
       const page = this.cloudBrowserPage;
-      const vp = page.viewportSize() || { width: 1366, height: 880 };
-      if (action.type === 'click') {
-        const x = Math.max(2, Math.min(vp.width - 2, Math.round(action.x)));
-        const y = Math.max(2, Math.min(vp.height - 2, Math.round(action.y)));
-        await page.mouse.click(x, y);
-        await sleep(360);
-      } else if (action.type === 'wheel') {
-        const x = Math.max(2, Math.min(vp.width - 2, Math.round(action.x)));
-        const y = Math.max(2, Math.min(vp.height - 2, Math.round(action.y)));
-        const dy = Math.max(-1800, Math.min(1800, Math.round(action.deltaY)));
-        await page.mouse.move(x, y);
-        await page.mouse.wheel(0, dy);
-        await sleep(240);
-      } else if (action.type === 'type') {
-        const text = String(action.text || '');
-        if (text) {
-          // insertText 完整支持中文字符、标点与表情输入
-          await page.keyboard.insertText(text);
-          await sleep(220);
-        }
-      } else if (action.type === 'key') {
-        await page.keyboard.press(action.key);
-        await sleep(220);
-      } else if (action.type === 'navigate') {
-        const safeUrl = sanitizeCloudBrowserUrl(action.url);
-        await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-        await sleep(600);
-      } else if (action.type === 'back') {
-        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
-        await sleep(400);
-      } else if (action.type === 'forward') {
-        await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
-        await sleep(400);
-      } else if (action.type === 'refresh') {
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
-        await sleep(650);
-      }
+      await page.bringToFront().catch(() => {});
+      await this.applyRemotePageInteraction(page, action, { reloadOnRefresh: true });
 
+      // 若后台轮询截图刚好在拍，短暂等待其完成，确保本次操作返回最新操作后的画面
+      for (let w = 0; w < 6 && this.cloudBrowserShotInFlight; w++) {
+        await sleep(60);
+      }
       if (this.cloudBrowserPage && !this.cloudBrowserPage.isClosed()) {
         await this.captureCloudBrowserFrame(this.cloudBrowserPage);
       }
@@ -1014,6 +1070,13 @@ export class XhsCollector {
     this.cloudBrowserActionLock = true;
     try {
       const page = this.cloudBrowserPage;
+      if (!isCloudBrowserPublishPageUrl(page.url())) {
+        return {
+          ok: false,
+          message: '请先点击「去发帖」进入小红书创作者发布页后再上传图片',
+          state: { ...this.cloudBrowserState },
+        };
+      }
       const selectors = [
         'input[type="file"].upload-input',
         'input[type="file"][accept*="image"]',
@@ -1092,7 +1155,7 @@ export class XhsCollector {
       frameDataUrl: null,
       viewportWidth: 1366,
       viewportHeight: 880,
-      hasFileInput: false,
+      canUploadPost: false,
       updatedAt: nowIso(),
     };
     return { ...this.cloudBrowserState };
@@ -1274,13 +1337,11 @@ export class XhsCollector {
     let inputFocused = false;
     try {
       this.qrDeadlineMs = Math.max(this.qrDeadlineMs, Date.now() + 2 * 60_000);
+      await this.applyRemotePageInteraction(page, action, {
+        reloadOnRefresh: false,
+        useKeystrokeType: true,
+      });
       if (action.type === 'click') {
-        const vw = this.webQrState.viewportWidth || 1366;
-        const vh = this.webQrState.viewportHeight || 880;
-        const x = Math.max(0, Math.min(vw - 1, Math.round(Number(action.x) || 0)));
-        const y = Math.max(0, Math.min(vh - 1, Math.round(Number(action.y) || 0)));
-        await page.mouse.click(x, y);
-        await sleep(360);
         inputFocused = await page
           .evaluate(() => {
             const el = document.activeElement as HTMLElement | null;
@@ -1289,25 +1350,6 @@ export class XhsCollector {
             return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
           })
           .catch(() => false);
-      } else if (action.type === 'type') {
-        const cleanText = String(action.text || '').slice(0, 200);
-        if (cleanText) {
-          await page.keyboard.type(cleanText, { delay: 40 });
-          await sleep(260);
-        }
-      } else if (action.type === 'key') {
-        const allowedKeys = new Set([
-          'Backspace',
-          'Enter',
-          'Escape',
-          'Tab',
-          'ArrowLeft',
-          'ArrowRight',
-        ]);
-        if (allowedKeys.has(action.key)) {
-          await page.keyboard.press(action.key);
-          await sleep(260);
-        }
       }
 
       const fullShot = await this.captureFullLoginPageDataUrl(page);

@@ -1767,6 +1767,8 @@ export function renderDashboardHtml(): string {
       position: relative;
       width: 100%;
       aspect-ratio: 1366 / 880;
+      max-height: 64vh;
+      flex-shrink: 0;
       border-radius: 9px;
       border: 1px solid var(--border-strong);
       background: #0d0e11;
@@ -1856,11 +1858,8 @@ export function renderDashboardHtml(): string {
       gap: 6px;
       flex-wrap: wrap;
     }
-    .cb-url-input {
-      flex: 1;
-      min-width: 190px;
-      height: 28px;
-      font-size: 12px;
+    .cb-upload-btn {
+      margin-left: auto;
     }
     .remote-screen-wrap.is-locked .remote-screen-img {
       cursor: not-allowed;
@@ -2829,7 +2828,7 @@ export function renderDashboardHtml(): string {
             </div>
           </div>
           <div class="remote-screen-wrap" id="remoteScreenWrap">
-            <img id="fullLoginPreviewImg" class="remote-screen-img hidden" src="" alt="完整登录页交互画面" onclick="handleRemoteScreenClick(event)" />
+            <img id="fullLoginPreviewImg" class="remote-screen-img hidden" src="" alt="完整登录页交互画面" draggable="false" ondragstart="return false;" onclick="handleRemoteScreenClick(event)" />
             <div id="fullLoginLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在加载完整登录页面...</div>
             <span id="remoteClickDot" class="remote-click-dot hidden"></span>
           </div>
@@ -2868,20 +2867,17 @@ export function renderDashboardHtml(): string {
       <div id="cbBanner" class="cb-banner hidden" role="status"></div>
 
       <div class="cb-toolbar">
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">发现首页</button>
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish')">去发帖</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'forward' })">前进</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
-        <input id="cbUrlInput" type="text" class="input mono cb-url-input cb-ctl" aria-label="云端浏览器网址" placeholder="https://www.xiaohongshu.com/explore" onkeydown="handleCbUrlKeydown(event)" />
-        <button type="button" class="btn cb-ctl" onclick="cbGoInputUrl()">前往</button>
         <input id="cbFileInput" type="file" class="hidden" accept="image/*,video/mp4,video/quicktime" multiple onchange="handleCbFileUpload(event)" />
-        <button type="button" class="btn cb-ctl" id="cbUploadBtn" onclick="triggerCbFilePicker()">上传图片发帖</button>
+        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="请先点击「去发帖」进入发布页后再上传" onclick="triggerCbFilePicker()">上传图片发帖</button>
       </div>
 
       <div class="remote-screen-wrap" id="cbScreenWrap">
         <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>实时围观巡检中 · 禁止操作</span>
-        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" onclick="handleCbScreenClick(event)" onwheel="handleCbScreenWheel(event)" />
+        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" onwheel="handleCbScreenWheel(event)" />
         <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在启动云端浏览器（复用监控小号登录态）...</div>
         <span id="cbClickDot" class="remote-click-dot hidden"></span>
       </div>
@@ -2891,8 +2887,6 @@ export function renderDashboardHtml(): string {
         <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendWheel(-420)">上滚</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendWheel(420)">下滚</button>
       </div>
     </div>
   </div>
@@ -3006,10 +3000,12 @@ export function renderDashboardHtml(): string {
     const CLOUD_OVERRIDE_SESSION_KEY = 'xhs-cloud-local-override-active';
     let hasCheckedInitialCloudOverride = false;
     let cbOpen = false;
+    let cbOpening = false;
     let cbPollTimer = null;
     let cbState = null;
     let cbWheelLastSentAt = 0;
     let cbActionBusy = false;
+    let cbPendingAction = null;
 
     function fmtClockHMS(iso) {
       if (!iso) return '--:--:--';
@@ -4751,8 +4747,7 @@ export function renderDashboardHtml(): string {
         !isDueOrRunning &&
           cbState &&
           cbState.mode === 'INTERACTIVE' &&
-          cbState.interactiveAllowed &&
-          !cbActionBusy
+          cbState.interactiveAllowed
       );
 
       if (screenWrap) screenWrap.classList.toggle('is-locked', !canInteract);
@@ -4762,9 +4757,41 @@ export function renderDashboardHtml(): string {
         el.disabled = !canInteract;
       });
       if (uploadBtn) {
-        const readyForUpload = Boolean(canInteract && cbState && cbState.hasFileInput);
+        const readyForUpload = Boolean(canInteract && cbState && cbState.canUploadPost);
+        uploadBtn.disabled = !readyForUpload;
         uploadBtn.classList.toggle('btn-primary', readyForUpload);
+        uploadBtn.title = readyForUpload
+          ? '从本机选图上传到发帖页（仅内存转发，不在云服务器留存）'
+          : (isDueOrRunning ? '监控巡检进行中，暂不可上传' : '请先点击「去发帖」进入发布页后再上传');
       }
+    }
+
+    function getContainedImgRect(img, fallbackW, fallbackH) {
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const nw = img.naturalWidth || fallbackW || 1366;
+      const nh = img.naturalHeight || fallbackH || 880;
+      const boxRatio = rect.width / rect.height;
+      const imgRatio = nw / nh;
+      let renderW = rect.width;
+      let renderH = rect.height;
+      let offsetX = 0;
+      let offsetY = 0;
+      if (boxRatio > imgRatio) {
+        renderH = rect.height;
+        renderW = renderH * imgRatio;
+        offsetX = (rect.width - renderW) / 2;
+      } else {
+        renderW = rect.width;
+        renderH = renderW / imgRatio;
+        offsetY = (rect.height - renderH) / 2;
+      }
+      return {
+        left: rect.left + offsetX,
+        top: rect.top + offsetY,
+        width: renderW,
+        height: renderH
+      };
     }
 
     function renderCloudBrowserState(state, statusObj) {
@@ -4780,7 +4807,6 @@ export function renderDashboardHtml(): string {
 
       const img = document.getElementById('cbPreviewImg');
       const loading = document.getElementById('cbLoadingText');
-      const urlInput = document.getElementById('cbUrlInput');
       if (cbState && cbState.frameDataUrl && img) {
         img.src = cbState.frameDataUrl;
         img.classList.remove('hidden');
@@ -4791,10 +4817,6 @@ export function renderDashboardHtml(): string {
         if (img) img.classList.add('hidden');
       }
 
-      if (urlInput && document.activeElement !== urlInput && cbState && cbState.currentUrl) {
-        urlInput.value = cbState.currentUrl;
-      }
-
       updateCloudBrowserCountdownUi();
     }
 
@@ -4803,6 +4825,8 @@ export function renderDashboardHtml(): string {
       try {
         const res = await fetch('/api/cloud-browser/status').then(function(r) { return r.json(); });
         if (!res || !res.ok) return;
+        // 打开启动阶段忽略尚未切换过来的旧 CLOSED 状态，防止覆盖 STARTING/INTERACTIVE
+        if (cbOpening && res.state && res.state.mode === 'CLOSED') return;
         renderCloudBrowserState(res.state, res.status);
       } catch (e) {
         // ignore transient poll error
@@ -4811,6 +4835,8 @@ export function renderDashboardHtml(): string {
 
     async function openCloudBrowserModal() {
       cbOpen = true;
+      cbOpening = true;
+      cbPendingAction = null;
       cbState = {
         active: true,
         mode: 'STARTING',
@@ -4820,18 +4846,19 @@ export function renderDashboardHtml(): string {
         frameDataUrl: null,
         viewportWidth: 1366,
         viewportHeight: 880,
-        hasFileInput: false
+        canUploadPost: false
       };
       document.getElementById('cloudBrowserModal').classList.remove('hidden');
       renderCloudBrowserState(cbState, currentState && currentState.status);
       stopCloudBrowserPolling();
-      cbPollTimer = setInterval(pollCloudBrowserStatus, 900);
+      cbPollTimer = setInterval(pollCloudBrowserStatus, 1000);
       try {
         const res = await fetch('/api/cloud-browser/open', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
         }).then(function(r) { return r.json(); });
+        cbOpening = false;
         if (!cbOpen) return;
         if (res) {
           renderCloudBrowserState(res.state, res.status);
@@ -4840,12 +4867,15 @@ export function renderDashboardHtml(): string {
           }
         }
       } catch (e) {
+        cbOpening = false;
         if (cbOpen) showToast('无法打开云端浏览器，请重试', 'danger');
       }
     }
 
     async function closeCloudBrowserModal() {
       cbOpen = false;
+      cbOpening = false;
+      cbPendingAction = null;
       stopCloudBrowserPolling();
       document.getElementById('cloudBrowserModal').classList.add('hidden');
       cbState = null;
@@ -4853,9 +4883,13 @@ export function renderDashboardHtml(): string {
     }
 
     async function cbSendAction(action) {
-      if (!cbOpen || cbActionBusy || isCloudBrowserLockedNow()) return;
+      if (!cbOpen || isCloudBrowserLockedNow()) return;
+      if (cbActionBusy) {
+        // 保留最新一条点击/操作，前一条结束后立刻补发，不静默丢弃点击
+        cbPendingAction = action;
+        return;
+      }
       cbActionBusy = true;
-      updateCloudBrowserCountdownUi();
       try {
         const res = await fetch('/api/cloud-browser/input', {
           method: 'POST',
@@ -4872,28 +4906,42 @@ export function renderDashboardHtml(): string {
         showToast('云端操作发送失败', 'danger');
       } finally {
         cbActionBusy = false;
-        updateCloudBrowserCountdownUi();
+        const nextAct = cbPendingAction;
+        cbPendingAction = null;
+        if (nextAct && cbOpen && !isCloudBrowserLockedNow()) {
+          void cbSendAction(nextAct);
+        }
       }
     }
 
     function handleCbScreenClick(e) {
-      if (!cbOpen || cbActionBusy || isCloudBrowserLockedNow()) return;
+      if (!cbOpen || isCloudBrowserLockedNow()) return;
+      if (!cbState || cbState.mode !== 'INTERACTIVE' || !cbState.interactiveAllowed) return;
       const img = document.getElementById('cbPreviewImg');
-      if (!img || img.classList.contains('hidden')) return;
-      const rect = img.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const wrap = document.getElementById('cbScreenWrap');
+      if (!img || !wrap || img.classList.contains('hidden')) return;
       const vw = (cbState && cbState.viewportWidth) || 1366;
       const vh = (cbState && cbState.viewportHeight) || 880;
+      const r = getContainedImgRect(img, vw, vh);
+      if (!r || !r.width || !r.height) return;
+      // 忽略点在左右/上下黑边留白上的点击
+      if (e.clientX < r.left || e.clientX > r.left + r.width || e.clientY < r.top || e.clientY > r.top + r.height) {
+        return;
+      }
+      const relX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const relY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
       const vx = Math.round(relX * vw);
       const vy = Math.round(relY * vh);
 
       const dot = document.getElementById('cbClickDot');
       if (dot) {
-        dot.style.left = (relX * 100).toFixed(2) + '%';
-        dot.style.top = (relY * 100).toFixed(2) + '%';
+        const wrapRect = wrap.getBoundingClientRect();
+        dot.style.left = Math.round(e.clientX - wrapRect.left) + 'px';
+        dot.style.top = Math.round(e.clientY - wrapRect.top) + 'px';
         dot.classList.remove('hidden');
+        dot.style.animation = 'none';
+        void dot.offsetWidth;
+        dot.style.animation = '';
         setTimeout(function() { dot.classList.add('hidden'); }, 450);
       }
       cbSendAction({ type: 'click', x: vx, y: vy });
@@ -4902,42 +4950,23 @@ export function renderDashboardHtml(): string {
     function handleCbScreenWheel(e) {
       if (!cbOpen) return;
       e.preventDefault();
-      if (cbActionBusy || isCloudBrowserLockedNow()) return;
+      if (isCloudBrowserLockedNow()) return;
+      if (!cbState || cbState.mode !== 'INTERACTIVE' || !cbState.interactiveAllowed) return;
       const now = Date.now();
-      if (now - cbWheelLastSentAt < 280) return;
+      if (now - cbWheelLastSentAt < 260) return;
       cbWheelLastSentAt = now;
       const img = document.getElementById('cbPreviewImg');
-      const rect = img ? img.getBoundingClientRect() : null;
       const vw = (cbState && cbState.viewportWidth) || 1366;
       const vh = (cbState && cbState.viewportHeight) || 880;
-      const vx = rect && rect.width ? Math.round(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * vw) : Math.round(vw * 0.5);
-      const vy = rect && rect.height ? Math.round(Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) * vh) : Math.round(vh * 0.5);
+      const r = img ? getContainedImgRect(img, vw, vh) : null;
+      const vx = r && r.width ? Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * vw) : Math.round(vw * 0.5);
+      const vy = r && r.height ? Math.round(Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) * vh) : Math.round(vh * 0.5);
       const dy = Math.max(-900, Math.min(900, Math.round(e.deltaY * 1.4 || 320)));
       cbSendAction({ type: 'wheel', x: vx, y: vy, deltaY: dy });
     }
 
-    function cbSendWheel(deltaY) {
-      const vw = (cbState && cbState.viewportWidth) || 1366;
-      const vh = (cbState && cbState.viewportHeight) || 880;
-      cbSendAction({ type: 'wheel', x: Math.round(vw * 0.5), y: Math.round(vh * 0.5), deltaY: deltaY });
-    }
-
     function cbNavigate(url) {
       cbSendAction({ type: 'navigate', url: url });
-    }
-
-    function cbGoInputUrl() {
-      const input = document.getElementById('cbUrlInput');
-      const raw = (input && input.value || '').trim();
-      if (!raw) return;
-      cbNavigate(raw);
-    }
-
-    function handleCbUrlKeydown(e) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        cbGoInputUrl();
-      }
     }
 
     async function cbSendTypedText() {
@@ -4960,7 +4989,7 @@ export function renderDashboardHtml(): string {
     }
 
     function triggerCbFilePicker() {
-      if (isCloudBrowserLockedNow() || cbActionBusy) return;
+      if (isCloudBrowserLockedNow() || cbActionBusy || !cbState || !cbState.canUploadPost) return;
       const picker = document.getElementById('cbFileInput');
       if (picker) {
         picker.value = '';
@@ -5158,10 +5187,13 @@ export function renderDashboardHtml(): string {
       const img = document.getElementById('fullLoginPreviewImg');
       const wrap = document.getElementById('remoteScreenWrap');
       if (!img || !wrap) return;
-      const rect = img.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const r = getContainedImgRect(img, qrViewportW, qrViewportH);
+      if (!r || !r.width || !r.height) return;
+      if (e.clientX < r.left || e.clientX > r.left + r.width || e.clientY < r.top || e.clientY > r.top + r.height) {
+        return;
+      }
+      const relX = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const relY = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
       const x = Math.round(relX * qrViewportW);
       const y = Math.round(relY * qrViewportH);
 
