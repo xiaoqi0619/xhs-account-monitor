@@ -652,6 +652,53 @@ export type WebQrInputAction =
   | { type: 'key'; key: 'Backspace' | 'Enter' | 'Escape' | 'Tab' | 'ArrowLeft' | 'ArrowRight' }
   | { type: 'refresh' };
 
+export type CloudBrowserMode =
+  | 'CLOSED'
+  | 'STARTING'
+  | 'INTERACTIVE'
+  | 'SPECTATE_PATROL'
+  | 'ERROR';
+
+export interface CloudBrowserState {
+  active: boolean;
+  mode: CloudBrowserMode;
+  interactiveAllowed: boolean;
+  currentUrl: string;
+  message: string;
+  frameDataUrl: string | null;
+  viewportWidth: number;
+  viewportHeight: number;
+  hasFileInput: boolean;
+  updatedAt: string;
+}
+
+export type CloudBrowserInputAction =
+  | { type: 'click'; x: number; y: number }
+  | { type: 'wheel'; x: number; y: number; deltaY: number }
+  | { type: 'type'; text: string }
+  | {
+      type: 'key';
+      key:
+        | 'Backspace'
+        | 'Enter'
+        | 'Escape'
+        | 'Tab'
+        | 'ArrowLeft'
+        | 'ArrowRight'
+        | 'ArrowUp'
+        | 'ArrowDown';
+    }
+  | { type: 'navigate'; url: string }
+  | { type: 'back' }
+  | { type: 'forward' }
+  | { type: 'refresh' };
+
+export interface CloudBrowserUploadFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
 export type SyncDirection = 'BOTH' | 'PUSH' | 'PULL';
 
 export interface SyncFileEntry {

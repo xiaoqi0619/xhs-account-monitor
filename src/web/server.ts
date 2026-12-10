@@ -13,6 +13,8 @@ import type { MonitorScheduler } from '../engine/scheduler.ts';
 import { PHOTOS_ROOT, STORAGE_ROOT } from '../shared/paths.ts';
 import type {
   AppConfig,
+  CloudBrowserInputAction,
+  CloudBrowserUploadFile,
   SyncDatabaseDump,
   SyncDirection,
   SyncProgressState,
@@ -510,6 +512,121 @@ export function createWebApp(
   app.post('/api/actions/test-qq-mail', async (c) => {
     const res = await scheduler.sendTestQqMail();
     return c.json(res);
+  });
+
+  // 5.5 云端远程浏览器（复用监控小号登录态 + 倒计时锁 + 实时只读围观巡检 + 本地选图上传发帖）
+  app.post('/api/cloud-browser/open', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { url?: string };
+    const res = await scheduler.openCloudBrowser(body.url);
+    return c.json({ ...res, status: scheduler.getStatus() });
+  });
+
+  app.get('/api/cloud-browser/status', async (c) => {
+    const data = await scheduler.getCloudBrowserStatus();
+    return c.json({ ok: true, ...data });
+  });
+
+  app.post('/api/cloud-browser/input', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CloudBrowserInputAction> & {
+      x?: number;
+      y?: number;
+      deltaY?: number;
+      text?: string;
+      key?: string;
+      url?: string;
+    };
+    const rawType = String(body.type || '');
+    let action: CloudBrowserInputAction;
+    if (rawType === 'click') {
+      action = { type: 'click', x: Number(body.x || 0), y: Number(body.y || 0) };
+    } else if (rawType === 'wheel') {
+      action = {
+        type: 'wheel',
+        x: Number(body.x || 680),
+        y: Number(body.y || 440),
+        deltaY: Number(body.deltaY || 320),
+      };
+    } else if (rawType === 'type') {
+      action = { type: 'type', text: String(body.text || '') };
+    } else if (rawType === 'key') {
+      const allowedKeys = new Set([
+        'Backspace',
+        'Enter',
+        'Escape',
+        'Tab',
+        'ArrowLeft',
+        'ArrowRight',
+        'ArrowUp',
+        'ArrowDown',
+      ]);
+      const k = allowedKeys.has(String(body.key || '')) ? String(body.key) : 'Enter';
+      action = {
+        type: 'key',
+        key: k as Extract<CloudBrowserInputAction, { type: 'key' }>['key'],
+      };
+    } else if (rawType === 'navigate') {
+      action = { type: 'navigate', url: String(body.url || '') };
+    } else if (rawType === 'back') {
+      action = { type: 'back' };
+    } else if (rawType === 'forward') {
+      action = { type: 'forward' };
+    } else {
+      action = { type: 'refresh' };
+    }
+    const res = await scheduler.dispatchCloudBrowserInput(action);
+    return c.json({ ...res, status: scheduler.getStatus() });
+  });
+
+  app.post('/api/cloud-browser/upload', async (c) => {
+    const form = await c.req.parseBody({ all: true }).catch(() => null);
+    if (!form) {
+      return c.json({ ok: false, message: '无法解析上传表单，请重试' }, 400);
+    }
+    const rawEntries: unknown[] = [];
+    for (const key of ['files', 'file']) {
+      const val = form[key];
+      if (Array.isArray(val)) rawEntries.push(...val);
+      else if (val !== undefined) rawEntries.push(val);
+    }
+    const fileObjs = rawEntries.filter(
+      (x): x is File => typeof x === 'object' && x !== null && typeof (x as File).arrayBuffer === 'function'
+    );
+    if (fileObjs.length === 0) {
+      return c.json({ ok: false, message: '未收到要上传的文件' }, 400);
+    }
+    if (fileObjs.length > 18) {
+      return c.json({ ok: false, message: '单次最多上传 18 个图片/视频文件' }, 400);
+    }
+
+    const MAX_FILE_BYTES = 20 * 1024 * 1024;
+    const allowedExtRe = /\.(jpe?g|png|webp|gif|bmp|heic|mp4|mov)$/i;
+    const uploadFiles: CloudBrowserUploadFile[] = [];
+    for (const f of fileObjs) {
+      const safeName = path.basename(f.name || 'upload.jpg').replace(/[^\w.\-\u4e00-\u9fa5]/g, '_') || 'upload.jpg';
+      const mime = String(f.type || '').toLowerCase();
+      const mimeOk =
+        mime.startsWith('image/') || mime === 'video/mp4' || mime === 'video/quicktime';
+      if (!mimeOk && !allowedExtRe.test(safeName)) {
+        return c.json({ ok: false, message: `不支持的文件类型：${safeName}（仅支持图片或 MP4/MOV 视频）` }, 400);
+      }
+      if (f.size > MAX_FILE_BYTES) {
+        return c.json({ ok: false, message: `文件 ${safeName} 超过 20MB 上限` }, 400);
+      }
+      const buf = Buffer.from(await f.arrayBuffer());
+      uploadFiles.push({
+        name: safeName,
+        mimeType: mime || 'image/jpeg',
+        buffer: buf,
+      });
+    }
+
+    const res = await scheduler.uploadCloudBrowserFiles(uploadFiles);
+    return c.json({ ...res, status: scheduler.getStatus() });
+  });
+
+  app.post('/api/cloud-browser/close', async (c) => {
+    const state = await scheduler.closeCloudBrowser();
+    return c.json({ ok: true, state });
   });
 
   // 6. 本地 ⇄ 云端无损合并同步接口（数据库全表 + 设置配置导出/合并 + 增量图片与报告文件传输）

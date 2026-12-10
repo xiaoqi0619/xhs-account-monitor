@@ -8,6 +8,9 @@ import {
 import { BROWSER_PROFILE_DIR, ensureAllDirectories } from '../shared/paths.ts';
 import type {
   AppConfig,
+  CloudBrowserInputAction,
+  CloudBrowserState,
+  CloudBrowserUploadFile,
   CollectOptions,
   CollectResult,
   CommentSnapshot,
@@ -475,6 +478,27 @@ export function parseImportedCookiesInput(rawInput: string): Cookie[] {
   return out;
 }
 
+const DEFAULT_CLOUD_BROWSER_URL = 'https://www.xiaohongshu.com/explore';
+const CLOUD_BROWSER_INACTIVITY_MS = 3 * 60_000; // 3 分钟无页面轮询自动释放无头浏览器内存
+
+export function sanitizeCloudBrowserUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return DEFAULT_CLOUD_BROWSER_URL;
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s);
+  if (hasExplicitScheme && !/^https?:\/\//i.test(s)) {
+    return DEFAULT_CLOUD_BROWSER_URL;
+  }
+  try {
+    const u = new URL(hasExplicitScheme ? s : `https://${s}`);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname.includes('.')) {
+      return DEFAULT_CLOUD_BROWSER_URL;
+    }
+    return u.toString();
+  } catch {
+    return DEFAULT_CLOUD_BROWSER_URL;
+  }
+}
+
 export class XhsCollector {
   private config: AppConfig;
   private qrCancelRequested = false;
@@ -493,6 +517,39 @@ export class XhsCollector {
     interactiveMode: false,
     updatedAt: nowIso(),
   };
+
+  // 云端交互浏览器（复用监控小号登录态）与巡检实时围观推流状态
+  private cloudBrowserContext: BrowserContext | null = null;
+  private cloudBrowserPage: Page | null = null;
+  private cloudBrowserOwnsLock = false;
+  private cloudBrowserOpenPromise: Promise<void> | null = null;
+  private cloudBrowserYieldRequested = false;
+  private cloudBrowserOpenRequested = false;
+  private cloudBrowserResumeAfterPatrol = false;
+  private cloudBrowserActionLock = false;
+  private cloudBrowserShotInFlight = false;
+  private cloudBrowserLastShotAt = 0;
+  private cloudBrowserLastUrl = DEFAULT_CLOUD_BROWSER_URL;
+  private lastCloudBrowserPollAt = 0;
+  private cloudBrowserInactivityTimer: ReturnType<typeof setInterval> | null = null;
+  private cloudBrowserState: CloudBrowserState = {
+    active: false,
+    mode: 'CLOSED',
+    interactiveAllowed: false,
+    currentUrl: DEFAULT_CLOUD_BROWSER_URL,
+    message: '',
+    frameDataUrl: null,
+    viewportWidth: 1366,
+    viewportHeight: 880,
+    hasFileInput: false,
+    updatedAt: nowIso(),
+  };
+
+  private activeCollectPage: Page | null = null;
+  private livePatrolFrameDataUrl: string | null = null;
+  private livePatrolFrameUrl = '';
+  private livePatrolLastShotAt = 0;
+  private livePatrolShotInFlight = false;
 
   constructor(config: AppConfig) {
     this.config = config;
@@ -516,6 +573,529 @@ export class XhsCollector {
         updatedAt: nowIso(),
       };
     }
+  }
+
+  private clearCloudBrowserInactivityTimer(): void {
+    if (this.cloudBrowserInactivityTimer) {
+      clearInterval(this.cloudBrowserInactivityTimer);
+      this.cloudBrowserInactivityTimer = null;
+    }
+  }
+
+  private ensureCloudBrowserInactivityTimer(): void {
+    if (this.cloudBrowserInactivityTimer) return;
+    this.cloudBrowserInactivityTimer = setInterval(() => {
+      if (
+        this.cloudBrowserContext &&
+        this.lastCloudBrowserPollAt > 0 &&
+        Date.now() - this.lastCloudBrowserPollAt > CLOUD_BROWSER_INACTIVITY_MS
+      ) {
+        void this.closeCloudBrowser();
+      }
+    }, 30_000);
+  }
+
+  private async captureCloudBrowserFrame(page: Page, quality = 74): Promise<void> {
+    if (this.cloudBrowserShotInFlight) return;
+    this.cloudBrowserShotInFlight = true;
+    try {
+      if (page.isClosed()) return;
+      const buf = await page.screenshot({ type: 'jpeg', quality });
+      const curUrl = page.url();
+      const hasFileInput = await page
+        .evaluate(() => Boolean(document.querySelector('input[type="file"]')))
+        .catch(() => false);
+      if (curUrl && /^https?:\/\//i.test(curUrl)) {
+        this.cloudBrowserLastUrl = curUrl;
+      }
+      this.cloudBrowserLastShotAt = Date.now();
+      this.cloudBrowserState = {
+        ...this.cloudBrowserState,
+        currentUrl: curUrl || this.cloudBrowserLastUrl,
+        frameDataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        hasFileInput,
+        updatedAt: nowIso(),
+      };
+    } catch {
+      // 页面跳转或关闭瞬间忽略单帧失败
+    } finally {
+      this.cloudBrowserShotInFlight = false;
+    }
+  }
+
+  private async captureLivePatrolFrameIfDue(): Promise<void> {
+    const page = this.activeCollectPage;
+    if (!page || this.livePatrolShotInFlight) return;
+    if (Date.now() - this.livePatrolLastShotAt < 650) return;
+    this.livePatrolShotInFlight = true;
+    try {
+      if (page.isClosed()) return;
+      const buf = await page.screenshot({ type: 'jpeg', quality: 68 });
+      const curUrl = page.url();
+      this.livePatrolFrameDataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+      this.livePatrolFrameUrl = curUrl || this.livePatrolFrameUrl;
+      this.livePatrolLastShotAt = Date.now();
+    } catch {
+      // 巡检切页/关闭期间绝不影响主采集任务
+    } finally {
+      this.livePatrolShotInFlight = false;
+    }
+  }
+
+  private async releaseInteractiveCloudBrowserContext(): Promise<void> {
+    const ctx = this.cloudBrowserContext;
+    this.cloudBrowserContext = null;
+    this.cloudBrowserPage = null;
+    if (ctx) {
+      await ctx.close().catch(() => {});
+    }
+    if (this.cloudBrowserOwnsLock) {
+      this.cloudBrowserOwnsLock = false;
+      browserBusy = false;
+    }
+  }
+
+  /**
+   * 定时监控到点或手动检查启动前调用：立即锁定并平滑关闭交互浏览器，把持久化 Profile 锁安全交还给 collect()
+   */
+  async yieldCloudBrowserForPatrol(): Promise<void> {
+    this.cloudBrowserYieldRequested = true;
+    const wasOpen =
+      this.cloudBrowserOpenRequested ||
+      Boolean(this.cloudBrowserContext) ||
+      Boolean(this.cloudBrowserOpenPromise);
+    if (wasOpen) {
+      this.cloudBrowserResumeAfterPatrol = true;
+      this.cloudBrowserState = {
+        ...this.cloudBrowserState,
+        active: true,
+        mode: 'SPECTATE_PATROL',
+        interactiveAllowed: false,
+        message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
+        hasFileInput: false,
+        updatedAt: nowIso(),
+      };
+    }
+    if (this.cloudBrowserOpenPromise) {
+      await this.cloudBrowserOpenPromise.catch(() => {});
+    }
+    await this.releaseInteractiveCloudBrowserContext();
+  }
+
+  /**
+   * 监控巡检结束后调用：若用户仍保持云端浏览器窗口打开，自动重新拉起交互浏览器恢复操作
+   */
+  restoreCloudBrowserAfterPatrolIfNeeded(): void {
+    const shouldResume =
+      this.cloudBrowserResumeAfterPatrol &&
+      this.cloudBrowserOpenRequested &&
+      this.lastCloudBrowserPollAt > 0 &&
+      Date.now() - this.lastCloudBrowserPollAt < 25_000;
+    this.cloudBrowserResumeAfterPatrol = false;
+    if (shouldResume) {
+      void this.openCloudBrowser(this.cloudBrowserLastUrl);
+    }
+  }
+
+  /**
+   * 打开云端远程交互浏览器（若此时正值监控巡检中，自动切入实时只读围观态并在巡检结束后解锁）
+   */
+  async openCloudBrowser(
+    initialUrl?: string,
+    opts?: { isPatrolRunning?: boolean }
+  ): Promise<{ ok: boolean; message: string; state: CloudBrowserState }> {
+    this.lastCloudBrowserPollAt = Date.now();
+    this.cloudBrowserOpenRequested = true;
+    const targetUrl = sanitizeCloudBrowserUrl(initialUrl || this.cloudBrowserLastUrl);
+    this.cloudBrowserLastUrl = targetUrl;
+
+    if (opts?.isPatrolRunning || this.activeCollectPage) {
+      this.cloudBrowserResumeAfterPatrol = true;
+      await this.captureLivePatrolFrameIfDue();
+      this.cloudBrowserState = {
+        ...this.cloudBrowserState,
+        active: true,
+        mode: 'SPECTATE_PATROL',
+        interactiveAllowed: false,
+        currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
+        frameDataUrl: this.livePatrolFrameDataUrl || this.cloudBrowserState.frameDataUrl,
+        message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
+        hasFileInput: false,
+        updatedAt: nowIso(),
+      };
+      return {
+        ok: true,
+        message: this.cloudBrowserState.message,
+        state: { ...this.cloudBrowserState },
+      };
+    }
+
+    if (this.cloudBrowserPage && this.cloudBrowserContext && this.cloudBrowserState.mode === 'INTERACTIVE') {
+      if (initialUrl && this.cloudBrowserPage.url() !== targetUrl) {
+        await this.cloudBrowserPage
+          .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+          .catch(() => {});
+      }
+      await this.captureCloudBrowserFrame(this.cloudBrowserPage);
+      return {
+        ok: true,
+        message: '云端浏览器已就绪',
+        state: { ...this.cloudBrowserState },
+      };
+    }
+
+    if (this.cloudBrowserOpenPromise) {
+      await this.cloudBrowserOpenPromise.catch(() => {});
+      return {
+        ok: this.cloudBrowserState.mode === 'INTERACTIVE' || this.cloudBrowserState.mode === 'SPECTATE_PATROL',
+        message: this.cloudBrowserState.message || '云端浏览器启动中...',
+        state: { ...this.cloudBrowserState },
+      };
+    }
+
+    if (browserBusy) {
+      this.cloudBrowserState = {
+        ...this.cloudBrowserState,
+        active: true,
+        mode: 'ERROR',
+        interactiveAllowed: false,
+        message: '当前浏览器正在执行其他任务（如网页扫码登录），请稍候几秒再试',
+        updatedAt: nowIso(),
+      };
+      return {
+        ok: false,
+        message: this.cloudBrowserState.message,
+        state: { ...this.cloudBrowserState },
+      };
+    }
+
+    this.cloudBrowserYieldRequested = false;
+    browserBusy = true;
+    this.cloudBrowserOwnsLock = true;
+    this.cloudBrowserState = {
+      ...this.cloudBrowserState,
+      active: true,
+      mode: 'STARTING',
+      interactiveAllowed: false,
+      currentUrl: targetUrl,
+      message: '正在启动云端浏览器（复用监控小号登录态）...',
+      hasFileInput: false,
+      updatedAt: nowIso(),
+    };
+
+    const startTask = (async () => {
+      try {
+        const context = await this.launchContext(false, true);
+        if (this.cloudBrowserYieldRequested || !this.cloudBrowserOpenRequested) {
+          await context.close().catch(() => {});
+          if (this.cloudBrowserOwnsLock) {
+            this.cloudBrowserOwnsLock = false;
+            browserBusy = false;
+          }
+          return;
+        }
+        this.cloudBrowserContext = context;
+        const bindTabLifecycle = (tab: Page) => {
+          tab.on('close', () => {
+            if (this.cloudBrowserPage === tab && this.cloudBrowserContext) {
+              const alive = this.cloudBrowserContext.pages().filter((p) => !p.isClosed());
+              this.cloudBrowserPage = alive[alive.length - 1] || null;
+            }
+          });
+        };
+        context.on('page', (newPage) => {
+          bindTabLifecycle(newPage);
+          this.cloudBrowserPage = newPage;
+          void newPage
+            .waitForLoadState('domcontentloaded', { timeout: 15_000 })
+            .then(() => {
+              if (this.cloudBrowserPage === newPage) {
+                return this.captureCloudBrowserFrame(newPage);
+              }
+            })
+            .catch(() => {});
+        });
+
+        const page = context.pages()[0] || (await context.newPage());
+        bindTabLifecycle(page);
+        this.cloudBrowserPage = page;
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
+        await sleep(1000);
+
+        if (this.cloudBrowserYieldRequested || !this.cloudBrowserOpenRequested) {
+          await this.releaseInteractiveCloudBrowserContext();
+          return;
+        }
+
+        this.ensureCloudBrowserInactivityTimer();
+        this.cloudBrowserState = {
+          ...this.cloudBrowserState,
+          active: true,
+          mode: 'INTERACTIVE',
+          interactiveAllowed: true,
+          currentUrl: page.url() || targetUrl,
+          message: '云端浏览器已就绪，可正常点击、滚轮浏览、评论或进入创作者中心发帖',
+          updatedAt: nowIso(),
+        };
+        await this.captureCloudBrowserFrame(page);
+      } catch (err) {
+        await this.releaseInteractiveCloudBrowserContext();
+        if (!this.cloudBrowserYieldRequested && this.cloudBrowserOpenRequested) {
+          this.cloudBrowserState = {
+            ...this.cloudBrowserState,
+            active: true,
+            mode: 'ERROR',
+            interactiveAllowed: false,
+            message: `启动云端浏览器失败：${err instanceof Error ? err.message : String(err)}`,
+            updatedAt: nowIso(),
+          };
+        }
+      }
+    })().finally(() => {
+      this.cloudBrowserOpenPromise = null;
+    });
+
+    this.cloudBrowserOpenPromise = startTask;
+    await startTask;
+    return {
+      ok: this.cloudBrowserState.mode === 'INTERACTIVE' || this.cloudBrowserState.mode === 'SPECTATE_PATROL',
+      message: this.cloudBrowserState.message,
+      state: { ...this.cloudBrowserState },
+    };
+  }
+
+  async getCloudBrowserState(opts?: {
+    isPatrolRunning?: boolean;
+    patrolProgressText?: string;
+    lockForDuePatrol?: boolean;
+  }): Promise<CloudBrowserState> {
+    this.lastCloudBrowserPollAt = Date.now();
+
+    if (opts?.isPatrolRunning || this.activeCollectPage) {
+      if (this.cloudBrowserOpenRequested) {
+        this.cloudBrowserResumeAfterPatrol = true;
+      }
+      await this.captureLivePatrolFrameIfDue();
+      return {
+        ...this.cloudBrowserState,
+        active: this.cloudBrowserOpenRequested || Boolean(this.activeCollectPage),
+        mode: 'SPECTATE_PATROL',
+        interactiveAllowed: false,
+        currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
+        frameDataUrl: this.livePatrolFrameDataUrl || this.cloudBrowserState.frameDataUrl,
+        message: opts?.patrolProgressText
+          ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
+          : '监控巡检进行中（只读围观，结束后自动恢复操作）',
+        hasFileInput: false,
+        updatedAt: nowIso(),
+      };
+    }
+
+    if (
+      this.cloudBrowserState.mode === 'INTERACTIVE' &&
+      this.cloudBrowserPage &&
+      !this.cloudBrowserActionLock &&
+      Date.now() - this.cloudBrowserLastShotAt >= 850
+    ) {
+      await this.captureCloudBrowserFrame(this.cloudBrowserPage);
+    }
+
+    if (opts?.lockForDuePatrol && this.cloudBrowserState.mode === 'INTERACTIVE') {
+      return {
+        ...this.cloudBrowserState,
+        interactiveAllowed: false,
+        message: '定时监控已到点，正在锁定操作并准备开始巡检...',
+        updatedAt: nowIso(),
+      };
+    }
+
+    return { ...this.cloudBrowserState };
+  }
+
+  async dispatchCloudBrowserInput(
+    action: CloudBrowserInputAction
+  ): Promise<{ ok: boolean; message?: string; state: CloudBrowserState }> {
+    this.lastCloudBrowserPollAt = Date.now();
+    if (
+      !this.cloudBrowserPage ||
+      this.cloudBrowserPage.isClosed() ||
+      this.cloudBrowserState.mode !== 'INTERACTIVE' ||
+      !this.cloudBrowserState.interactiveAllowed
+    ) {
+      return {
+        ok: false,
+        message: '当前监控巡检接管中或云端浏览器未就绪，暂不可操作',
+        state: { ...this.cloudBrowserState },
+      };
+    }
+    if (this.cloudBrowserActionLock) {
+      return { ok: false, message: '上一条操作执行中，请稍候', state: { ...this.cloudBrowserState } };
+    }
+
+    this.cloudBrowserActionLock = true;
+    try {
+      const page = this.cloudBrowserPage;
+      const vp = page.viewportSize() || { width: 1366, height: 880 };
+      if (action.type === 'click') {
+        const x = Math.max(2, Math.min(vp.width - 2, Math.round(action.x)));
+        const y = Math.max(2, Math.min(vp.height - 2, Math.round(action.y)));
+        await page.mouse.click(x, y);
+        await sleep(360);
+      } else if (action.type === 'wheel') {
+        const x = Math.max(2, Math.min(vp.width - 2, Math.round(action.x)));
+        const y = Math.max(2, Math.min(vp.height - 2, Math.round(action.y)));
+        const dy = Math.max(-1800, Math.min(1800, Math.round(action.deltaY)));
+        await page.mouse.move(x, y);
+        await page.mouse.wheel(0, dy);
+        await sleep(240);
+      } else if (action.type === 'type') {
+        const text = String(action.text || '');
+        if (text) {
+          // insertText 完整支持中文字符、标点与表情输入
+          await page.keyboard.insertText(text);
+          await sleep(220);
+        }
+      } else if (action.type === 'key') {
+        await page.keyboard.press(action.key);
+        await sleep(220);
+      } else if (action.type === 'navigate') {
+        const safeUrl = sanitizeCloudBrowserUrl(action.url);
+        await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await sleep(600);
+      } else if (action.type === 'back') {
+        await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
+        await sleep(400);
+      } else if (action.type === 'forward') {
+        await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
+        await sleep(400);
+      } else if (action.type === 'refresh') {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
+        await sleep(650);
+      }
+
+      if (this.cloudBrowserPage && !this.cloudBrowserPage.isClosed()) {
+        await this.captureCloudBrowserFrame(this.cloudBrowserPage);
+      }
+      return { ok: true, state: { ...this.cloudBrowserState } };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `操作失败：${err instanceof Error ? err.message : String(err)}`,
+        state: { ...this.cloudBrowserState },
+      };
+    } finally {
+      this.cloudBrowserActionLock = false;
+    }
+  }
+
+  async uploadCloudBrowserFiles(
+    files: CloudBrowserUploadFile[]
+  ): Promise<{ ok: boolean; message: string; uploadedCount?: number; state: CloudBrowserState }> {
+    this.lastCloudBrowserPollAt = Date.now();
+    if (
+      !this.cloudBrowserPage ||
+      this.cloudBrowserPage.isClosed() ||
+      this.cloudBrowserState.mode !== 'INTERACTIVE' ||
+      !this.cloudBrowserState.interactiveAllowed
+    ) {
+      return {
+        ok: false,
+        message: '当前监控巡检接管中或云端浏览器未就绪，暂不可上传图片',
+        state: { ...this.cloudBrowserState },
+      };
+    }
+    if (!files || files.length === 0) {
+      return { ok: false, message: '请选择要上传的图片或视频文件', state: { ...this.cloudBrowserState } };
+    }
+    if (this.cloudBrowserActionLock) {
+      return { ok: false, message: '浏览器正忙，请稍候重试', state: { ...this.cloudBrowserState } };
+    }
+
+    this.cloudBrowserActionLock = true;
+    try {
+      const page = this.cloudBrowserPage;
+      const selectors = [
+        'input[type="file"].upload-input',
+        'input[type="file"][accept*="image"]',
+        'input[type="file"][accept*="video"]',
+        'input[type="file"]',
+      ];
+      let targetInput: ReturnType<Page['locator']> | null = null;
+      for (const frame of [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())]) {
+        for (const sel of selectors) {
+          const loc = frame.locator(sel).first();
+          const cnt = await loc.count().catch(() => 0);
+          if (cnt > 0) {
+            targetInput = loc;
+            break;
+          }
+        }
+        if (targetInput) break;
+      }
+
+      if (!targetInput) {
+        return {
+          ok: false,
+          message: '当前页面未检测到文件上传入口，请先点上方「去发帖」进入创作者中心上传图文页，或点开评论区传图按钮后再试',
+          state: { ...this.cloudBrowserState },
+        };
+      }
+
+      const allowMultiple = await targetInput
+        .evaluate((el) => Boolean((el as HTMLInputElement).multiple))
+        .catch(() => false);
+      const payload = (allowMultiple ? files : [files[0]]).map((f) => ({
+        name: f.name,
+        mimeType: f.mimeType,
+        buffer: f.buffer,
+      }));
+      await targetInput.setInputFiles(payload);
+      await sleep(950);
+      await this.captureCloudBrowserFrame(page);
+
+      const noteMsg =
+        !allowMultiple && files.length > 1
+          ? `当前上传框仅支持单图，已先上传第 1 张（${payload[0].name}），可再次上传其余图片`
+          : `已上传 ${payload.length} 个文件到云端页面，请在画面中继续编辑标题/正文并发布`;
+      return {
+        ok: true,
+        message: noteMsg,
+        uploadedCount: payload.length,
+        state: { ...this.cloudBrowserState },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `上传失败：${err instanceof Error ? err.message : String(err)}`,
+        state: { ...this.cloudBrowserState },
+      };
+    } finally {
+      this.cloudBrowserActionLock = false;
+    }
+  }
+
+  async closeCloudBrowser(): Promise<CloudBrowserState> {
+    this.cloudBrowserOpenRequested = false;
+    this.cloudBrowserResumeAfterPatrol = false;
+    this.cloudBrowserYieldRequested = true;
+    this.clearCloudBrowserInactivityTimer();
+    if (this.cloudBrowserOpenPromise) {
+      await this.cloudBrowserOpenPromise.catch(() => {});
+    }
+    await this.releaseInteractiveCloudBrowserContext();
+    this.cloudBrowserState = {
+      active: false,
+      mode: 'CLOSED',
+      interactiveAllowed: false,
+      currentUrl: this.cloudBrowserLastUrl,
+      message: '已关闭云端浏览器',
+      frameDataUrl: null,
+      viewportWidth: 1366,
+      viewportHeight: 880,
+      hasFileInput: false,
+      updatedAt: nowIso(),
+    };
+    return { ...this.cloudBrowserState };
   }
 
   private async launchContext(forceHeaded = false, forceHeadless = false): Promise<BrowserContext> {
@@ -1250,6 +1830,7 @@ export class XhsCollector {
         return { status: 'ABORTED', reason: '已手动停止当前检查' };
       }
       const page = context.pages()[0] || (await context.newPage());
+      this.activeCollectPage = page;
 
       // 网络拦截缓存池（严格限定仅收集被监控目标账号本人的笔记）
       const expectedTargetUid = extractUserIdFromProfileUrl(this.config.targetProfileUrl);
@@ -1796,6 +2377,9 @@ export class XhsCollector {
       };
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
+      this.activeCollectPage = null;
+      this.livePatrolFrameDataUrl = null;
+      this.livePatrolFrameUrl = '';
       if (context) {
         await context.close().catch(() => {});
       }

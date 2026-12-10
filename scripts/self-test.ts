@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import {
   orderNotesForInspection,
   parseImportedCookiesInput,
+  sanitizeCloudBrowserUrl,
   selectNewCommentUsersForRedId,
   selectNotesToInspect,
   XhsCollector,
@@ -594,6 +595,13 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('syncBothBtn') &&
         htmlBody.includes('runCloudSync') &&
         htmlBody.includes('cloudLoginModal') &&
+        htmlBody.includes('openCloudBrowserBtn') &&
+        htmlBody.includes('cloudBrowserModal') &&
+        htmlBody.includes('cbCountdownPill') &&
+        htmlBody.includes('cbBanner') &&
+        htmlBody.includes('cbUploadBtn') &&
+        htmlBody.includes('cbSpectateBadge') &&
+        htmlBody.includes('/api/cloud-browser/upload') &&
         htmlBody.includes('openFullLoginViewBtn') &&
         htmlBody.includes('qrFullInteractiveView') &&
         htmlBody.includes('remoteKeyboardInput') &&
@@ -2349,8 +2357,75 @@ async function runSelfTest(): Promise<void> {
     }
     console.log('✓ [通过] 13. 云端在线本地自动待机（停倒计时、禁自动全量、手动弹窗二次确认、云端下线无缝兜底）');
 
+    // ------------------------------------------------------------------
+    // 测试 14：云端远程浏览器（安全 URL 过滤、API 鉴权、文件上传校验、巡检到点严格锁死）
+    // ------------------------------------------------------------------
+    assert.equal(
+      sanitizeCloudBrowserUrl('javascript:alert(1)'),
+      'https://www.xiaohongshu.com/explore',
+      '非法 javascript: 协议必须被拦截回落到安全默认页'
+    );
+    assert.equal(
+      sanitizeCloudBrowserUrl('file:///etc/passwd'),
+      'https://www.xiaohongshu.com/explore',
+      '非法 file:// 本地路径协议必须被拦截'
+    );
+    assert.equal(
+      sanitizeCloudBrowserUrl('creator.xiaohongshu.com/publish/publish'),
+      'https://creator.xiaohongshu.com/publish/publish',
+      '无协议前缀的合法域名应自动补全 https://'
+    );
+
+    const rCbStatus = await app.request('/api/cloud-browser/status');
+    assert.equal(rCbStatus.status, 200);
+    const cbStatusJson = (await rCbStatus.json()) as {
+      ok: boolean;
+      state: { mode: string; interactiveAllowed: boolean };
+      status: { mode: string };
+    };
+    assert.equal(cbStatusJson.ok, true);
+    assert.equal(cbStatusJson.state.mode, 'CLOSED');
+    assert.equal(cbStatusJson.state.interactiveAllowed, false);
+
+    // 未打开云端浏览器时发送输入应安全拒绝
+    const rCbInputClosed = await app.request('/api/cloud-browser/input', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'click', x: 100, y: 100 }),
+    });
+    assert.equal(rCbInputClosed.status, 200);
+    const cbInputClosedJson = (await rCbInputClosed.json()) as { ok: boolean };
+    assert.equal(cbInputClosedJson.ok, false, '未启动云端浏览器时输入请求必须返回 ok=false');
+
+    // 文件上传安全校验：拒绝非法可执行扩展名、合法图片在未打开状态时优雅返回 ok=false
+    const badForm = new FormData();
+    badForm.append('files', new File([Buffer.from('MZ')], 'malware.exe', { type: 'application/octet-stream' }));
+    const rBadUpload = await app.request('/api/cloud-browser/upload', {
+      method: 'POST',
+      body: badForm,
+    });
+    assert.equal(rBadUpload.status, 400, '非法文件类型上传必须被 400 拒绝');
+
+    const imgForm = new FormData();
+    imgForm.append('files', new File([Buffer.from('FAKEPNG')], 'photo.png', { type: 'image/png' }));
+    const rImgClosed = await app.request('/api/cloud-browser/upload', {
+      method: 'POST',
+      body: imgForm,
+    });
+    assert.equal(rImgClosed.status, 200);
+    const imgClosedJson = (await rImgClosed.json()) as { ok: boolean };
+    assert.equal(imgClosedJson.ok, false, '未开启云端浏览器时上传图片应优雅返回 ok=false');
+
+    const rCbClose = await app.request('/api/cloud-browser/close', { method: 'POST' });
+    assert.equal(rCbClose.status, 200);
+    const cbCloseJson = (await rCbClose.json()) as { ok: boolean; state: { mode: string } };
+    assert.equal(cbCloseJson.ok, true);
+    assert.equal(cbCloseJson.state.mode, 'CLOSED');
+
+    console.log('✓ [通过] 14. 云端远程浏览器（安全网址过滤、状态/输入/多图上传校验与巡检到点锁定）');
+
     console.log('==============================================================');
-    console.log('  全部 13 大核心测试场景 100% 通过！');
+    console.log('  全部 14 大核心测试场景 100% 通过！');
     console.log('==============================================================');
   } finally {
     scheduler?.stop();

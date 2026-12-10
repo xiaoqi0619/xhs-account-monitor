@@ -2,6 +2,8 @@ import { XhsCollector } from '../collector/xhs-collector.ts';
 import { NotificationHub } from '../notify/index.ts';
 import type {
   AppConfig,
+  CloudBrowserInputAction,
+  CloudBrowserUploadFile,
   CollectMode,
   DailyAnalyticsReport,
   RuntimeStatus,
@@ -425,6 +427,7 @@ export class MonitorScheduler {
       this.activeCollectAbort.abort();
       this.activeCollectAbort = null;
     }
+    void this.collector.closeCloudBrowser();
     this.nextRunAt = null;
     this.nextRunKind = null;
     this.nextRunDelayMs = null;
@@ -603,6 +606,74 @@ export class MonitorScheduler {
     return res;
   }
 
+  private isPatrolDueForLock(): boolean {
+    if (this.isRunningNow) return true;
+    if (
+      this.nextRunAt &&
+      (this.mode === 'NORMAL' || this.mode === 'NIGHT' || this.mode === 'BURST') &&
+      Date.now() >= new Date(this.nextRunAt).getTime()
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  async openCloudBrowser(initialUrl?: string) {
+    return this.collector.openCloudBrowser(initialUrl, {
+      isPatrolRunning: this.isRunningNow || this.isPatrolDueForLock(),
+    });
+  }
+
+  async getCloudBrowserStatus() {
+    const state = await this.collector.getCloudBrowserState({
+      isPatrolRunning: this.isRunningNow,
+      patrolProgressText: this.progressText,
+      lockForDuePatrol: this.isPatrolDueForLock(),
+    });
+    return {
+      state,
+      status: this.getStatus(),
+    };
+  }
+
+  async dispatchCloudBrowserInput(action: CloudBrowserInputAction) {
+    if (this.isPatrolDueForLock()) {
+      const state = await this.collector.getCloudBrowserState({
+        isPatrolRunning: this.isRunningNow,
+        patrolProgressText: this.progressText,
+        lockForDuePatrol: true,
+      });
+      return {
+        ok: false,
+        lockedForPatrol: true,
+        message: '定时监控已到点或正在巡检，已锁定操作（可实时只读围观，结束后自动恢复）',
+        state,
+      };
+    }
+    return this.collector.dispatchCloudBrowserInput(action);
+  }
+
+  async uploadCloudBrowserFiles(files: CloudBrowserUploadFile[]) {
+    if (this.isPatrolDueForLock()) {
+      const state = await this.collector.getCloudBrowserState({
+        isPatrolRunning: this.isRunningNow,
+        patrolProgressText: this.progressText,
+        lockForDuePatrol: true,
+      });
+      return {
+        ok: false,
+        lockedForPatrol: true,
+        message: '定时监控已到点或正在巡检，暂不可上传文件，请待本轮巡检完成后再试',
+        state,
+      };
+    }
+    return this.collector.uploadCloudBrowserFiles(files);
+  }
+
+  async closeCloudBrowser() {
+    return this.collector.closeCloudBrowser();
+  }
+
   async sendTestNotification(): Promise<{ ok: boolean; errors: string[] }> {
     const baseUrl = resolveDashboardBaseUrl(this.config);
     return this.notifier.sendBarkPayload({
@@ -770,6 +841,19 @@ export class MonitorScheduler {
     this.mode = 'RUNNING';
 
     try {
+      // 若用户当前正开着云端交互浏览器，先平滑交还浏览器锁并切为只读围观态，绝不与巡检抢锁
+      await this.collector.yieldCloudBrowserForPatrol();
+      if (collectAbort.signal.aborted || this.pauseRequestedDuringRun) {
+        this.clearPatrolTimerAndCountdown();
+        if (this.cloudOnline && !this.cloudStandbyOverridden) {
+          this.enterCloudStandbyMode();
+          return { ok: false, message: '已手动停止检查，恢复云端在线待机' };
+        }
+        this.mode = 'PAUSED_MANUAL';
+        this.progressText = '已手动停止检查并暂停监控';
+        return { ok: false, message: this.progressText };
+      }
+
       const targetUid =
         extractUserIdFromProfileUrl(this.config.targetProfileUrl) ||
         this.db.getLatestProfile()?.userId ||
@@ -1093,6 +1177,8 @@ export class MonitorScheduler {
       } else {
         this.pendingTargetSwitch = false;
       }
+      // 巡检结束后若用户仍保持云端浏览器开启，自动重新拉起交互浏览器恢复可操作态
+      this.collector.restoreCloudBrowserAfterPatrolIfNeeded();
     }
   }
 

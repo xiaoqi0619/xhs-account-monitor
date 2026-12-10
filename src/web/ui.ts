@@ -1806,6 +1806,72 @@ export function renderDashboardHtml(): string {
       flex-wrap: wrap;
     }
     .remote-kbd-bar .input { flex: 1; min-width: 180px; }
+    .cb-dialog-box {
+      width: min(1060px, 96vw);
+      max-height: 94vh;
+      overflow-y: auto;
+      gap: 10px;
+    }
+    .cb-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .cb-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .cb-banner {
+      padding: 8px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      line-height: 1.45;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+    .cb-banner.is-warn {
+      background: var(--warn-soft);
+      border-color: rgba(229, 169, 60, 0.42);
+      color: var(--warn);
+      font-weight: 500;
+    }
+    .cb-banner.is-spectate {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+    .cb-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .cb-url-input {
+      flex: 1;
+      min-width: 190px;
+      height: 28px;
+      font-size: 12px;
+    }
+    .remote-screen-wrap.is-locked .remote-screen-img {
+      cursor: not-allowed;
+    }
+    .cb-spectate-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 4;
+      pointer-events: none;
+    }
     .cookie-textarea {
       width: 100%;
       min-height: 150px;
@@ -2007,6 +2073,10 @@ export function renderDashboardHtml(): string {
           <span class="runtime-meta" id="runtimeText">连接中</span>
           <span class="mono" style="font-size:11px;color:var(--text-muted);" id="nextRunShort">-</span>
         </div>
+        <button type="button" class="btn hidden" id="openCloudBrowserBtn" style="width:100%;" onclick="openCloudBrowserModal()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          云端浏览器
+        </button>
         <div class="footer-actions">
           <button type="button" class="btn" style="flex:1;" onclick="openLogin()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6"/></svg>
@@ -2781,6 +2851,52 @@ export function renderDashboardHtml(): string {
     </div>
   </div>
 
+  <!-- Cloud Interactive Remote Browser Modal (only shown in cloud deployment) -->
+  <div id="cloudBrowserModal" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cbTitle" onclick="if(event.target===this)closeCloudBrowserModal()">
+    <div class="dialog-box cb-dialog-box">
+      <div class="cb-header">
+        <div class="cb-header-left">
+          <span class="dialog-title" id="cbTitle">云端浏览器</span>
+          <span class="pill" id="cbModePill">连接中</span>
+          <span class="pill mono" id="cbCountdownPill">距下次监控 --:--</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudBrowserModal()" aria-label="关闭云端浏览器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div id="cbBanner" class="cb-banner hidden" role="status"></div>
+
+      <div class="cb-toolbar">
+        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">发现首页</button>
+        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish')">去发帖</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'forward' })">前进</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
+        <input id="cbUrlInput" type="text" class="input mono cb-url-input cb-ctl" aria-label="云端浏览器网址" placeholder="https://www.xiaohongshu.com/explore" onkeydown="handleCbUrlKeydown(event)" />
+        <button type="button" class="btn cb-ctl" onclick="cbGoInputUrl()">前往</button>
+        <input id="cbFileInput" type="file" class="hidden" accept="image/*,video/mp4,video/quicktime" multiple onchange="handleCbFileUpload(event)" />
+        <button type="button" class="btn cb-ctl" id="cbUploadBtn" onclick="triggerCbFilePicker()">上传图片发帖</button>
+      </div>
+
+      <div class="remote-screen-wrap" id="cbScreenWrap">
+        <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>实时围观巡检中 · 禁止操作</span>
+        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" onclick="handleCbScreenClick(event)" onwheel="handleCbScreenWheel(event)" />
+        <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在启动云端浏览器（复用监控小号登录态）...</div>
+        <span id="cbClickDot" class="remote-click-dot hidden"></span>
+      </div>
+
+      <div class="remote-kbd-bar">
+        <input id="cbKeyboardInput" type="text" autocomplete="off" class="input cb-ctl" aria-label="云端浏览器输入" placeholder="点击上方页面输入框后在此输入中文评论、标题或正文，回车发送..." onkeydown="handleCbKbdKeydown(event)" />
+        <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendWheel(-420)">上滚</button>
+        <button type="button" class="btn cb-ctl" onclick="cbSendWheel(420)">下滚</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Full-screen Lightbox -->
   <div id="lightbox" class="lightbox-mask hidden" role="dialog" aria-modal="true" aria-label="图片预览" onclick="if(event.target===this)closeLightbox()">
     <div class="lightbox-bar">
@@ -2889,6 +3005,11 @@ export function renderDashboardHtml(): string {
     let lastSeenDataVersion = '';
     const CLOUD_OVERRIDE_SESSION_KEY = 'xhs-cloud-local-override-active';
     let hasCheckedInitialCloudOverride = false;
+    let cbOpen = false;
+    let cbPollTimer = null;
+    let cbState = null;
+    let cbWheelLastSentAt = 0;
+    let cbActionBusy = false;
 
     function fmtClockHMS(iso) {
       if (!iso) return '--:--:--';
@@ -2917,6 +3038,7 @@ export function renderDashboardHtml(): string {
       const barEl = document.getElementById('cdBarFill');
       const sideShort = document.getElementById('nextRunShort');
       if (!currentState || !currentState.status || !card) return;
+      if (cbOpen) updateCloudBrowserCountdownUi();
 
       const st = currentState.status;
       const cfg = currentState.config || {};
@@ -3200,6 +3322,8 @@ export function renderDashboardHtml(): string {
         if (logoutBtn) logoutBtn.classList.toggle('hidden', !st.authEnabled);
         const cloudSyncSec = document.getElementById('cloudSyncSection');
         if (cloudSyncSec) cloudSyncSec.classList.toggle('hidden', Boolean(st.isHeadlessServer));
+        const cbOpenBtn = document.getElementById('openCloudBrowserBtn');
+        if (cbOpenBtn) cbOpenBtn.classList.toggle('hidden', !st.isHeadlessServer);
         if (st && st.serverNow) {
           const srvMs = Date.parse(st.serverNow);
           if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();
@@ -4521,6 +4645,358 @@ export function renderDashboardHtml(): string {
       loadOverview();
     }
 
+    function stopCloudBrowserPolling() {
+      if (cbPollTimer) {
+        clearInterval(cbPollTimer);
+        cbPollTimer = null;
+      }
+    }
+
+    function isCloudBrowserLockedNow() {
+      const st = (currentState && currentState.status) || {};
+      if (st.isRunningNow) return true;
+      if (cbState && cbState.mode === 'SPECTATE_PATROL') return true;
+      if (
+        st.nextRunAt &&
+        (st.mode === 'NORMAL' || st.mode === 'NIGHT' || st.mode === 'BURST')
+      ) {
+        const remainMs = new Date(st.nextRunAt).getTime() - (Date.now() + serverClockOffsetMs);
+        if (remainMs <= 0) return true;
+      }
+      return false;
+    }
+
+    function updateCloudBrowserCountdownUi() {
+      const modal = document.getElementById('cloudBrowserModal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      const st = (currentState && currentState.status) || {};
+      const modePill = document.getElementById('cbModePill');
+      const cdPill = document.getElementById('cbCountdownPill');
+      const banner = document.getElementById('cbBanner');
+      const screenWrap = document.getElementById('cbScreenWrap');
+      const spectateBadge = document.getElementById('cbSpectateBadge');
+      const uploadBtn = document.getElementById('cbUploadBtn');
+
+      const hasScheduledCountdown = Boolean(
+        !st.isRunningNow &&
+          st.nextRunAt &&
+          (st.mode === 'NORMAL' || st.mode === 'NIGHT' || st.mode === 'BURST')
+      );
+      const remainMs = hasScheduledCountdown
+        ? new Date(st.nextRunAt).getTime() - (Date.now() + serverClockOffsetMs)
+        : null;
+      const isDueOrRunning = Boolean(
+        st.isRunningNow ||
+          (cbState && cbState.mode === 'SPECTATE_PATROL') ||
+          (remainMs !== null && remainMs <= 0)
+      );
+      const isWarn30s = Boolean(!isDueOrRunning && remainMs !== null && remainMs > 0 && remainMs <= 30000);
+
+      if (cdPill) {
+        if (st.isRunningNow || (cbState && cbState.mode === 'SPECTATE_PATROL')) {
+          cdPill.textContent = '监控巡检中';
+          cdPill.className = 'pill accent mono';
+        } else if (remainMs !== null && remainMs <= 0) {
+          cdPill.textContent = '距下次监控 00:00';
+          cdPill.className = 'pill danger mono';
+        } else if (remainMs !== null) {
+          cdPill.textContent = '距下次监控 ' + fmtCountdown(remainMs);
+          cdPill.className = isWarn30s ? 'pill warn mono' : 'pill mono';
+        } else {
+          cdPill.textContent = st.mode && st.mode.startsWith('PAUSED') ? '定时监控已暂停' : '空闲中';
+          cdPill.className = 'pill mono';
+        }
+      }
+
+      if (modePill) {
+        if (isDueOrRunning) {
+          modePill.textContent = '只读围观中';
+          modePill.className = 'pill accent';
+        } else if (cbState && cbState.mode === 'STARTING') {
+          modePill.textContent = '启动中';
+          modePill.className = 'pill';
+        } else if (cbState && cbState.mode === 'ERROR') {
+          modePill.textContent = '暂不可用';
+          modePill.className = 'pill danger';
+        } else if (isWarn30s) {
+          modePill.textContent = '即将锁定';
+          modePill.className = 'pill warn';
+        } else if (cbState && cbState.mode === 'INTERACTIVE') {
+          modePill.textContent = '可操作';
+          modePill.className = 'pill ok';
+        } else {
+          modePill.textContent = '连接中';
+          modePill.className = 'pill';
+        }
+      }
+
+      if (banner) {
+        if (isDueOrRunning) {
+          const prog = st.progressText ? ' · ' + st.progressText : '';
+          banner.textContent = '监控巡检进行中（只读围观，结束后自动恢复操作）' + prog;
+          banner.className = 'cb-banner is-spectate';
+        } else if (isWarn30s) {
+          const secLeft = Math.max(1, Math.ceil(remainMs / 1000));
+          banner.textContent = secLeft + ' 秒后将自动开始定时监控，即将锁定操作，请尽快发送未提交内容';
+          banner.className = 'cb-banner is-warn';
+        } else if (cbState && cbState.mode === 'ERROR') {
+          banner.textContent = cbState.message || '启动云端浏览器失败';
+          banner.className = 'cb-banner is-warn';
+        } else {
+          banner.className = 'cb-banner hidden';
+        }
+      }
+
+      const canInteract = Boolean(
+        !isDueOrRunning &&
+          cbState &&
+          cbState.mode === 'INTERACTIVE' &&
+          cbState.interactiveAllowed &&
+          !cbActionBusy
+      );
+
+      if (screenWrap) screenWrap.classList.toggle('is-locked', !canInteract);
+      if (spectateBadge) spectateBadge.classList.toggle('hidden', !isDueOrRunning);
+
+      document.querySelectorAll('#cloudBrowserModal .cb-ctl').forEach(function(el) {
+        el.disabled = !canInteract;
+      });
+      if (uploadBtn) {
+        const readyForUpload = Boolean(canInteract && cbState && cbState.hasFileInput);
+        uploadBtn.classList.toggle('btn-primary', readyForUpload);
+      }
+    }
+
+    function renderCloudBrowserState(state, statusObj) {
+      if (state) cbState = state;
+      if (statusObj) {
+        if (!currentState) currentState = { status: statusObj };
+        else currentState.status = statusObj;
+        if (statusObj.serverNow) {
+          const srvMs = Date.parse(statusObj.serverNow);
+          if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();
+        }
+      }
+
+      const img = document.getElementById('cbPreviewImg');
+      const loading = document.getElementById('cbLoadingText');
+      const urlInput = document.getElementById('cbUrlInput');
+      if (cbState && cbState.frameDataUrl && img) {
+        img.src = cbState.frameDataUrl;
+        img.classList.remove('hidden');
+        if (loading) loading.classList.add('hidden');
+      } else if (loading) {
+        loading.textContent = (cbState && cbState.message) || '正在启动云端浏览器（复用监控小号登录态）...';
+        loading.classList.remove('hidden');
+        if (img) img.classList.add('hidden');
+      }
+
+      if (urlInput && document.activeElement !== urlInput && cbState && cbState.currentUrl) {
+        urlInput.value = cbState.currentUrl;
+      }
+
+      updateCloudBrowserCountdownUi();
+    }
+
+    async function pollCloudBrowserStatus() {
+      if (!cbOpen) return;
+      try {
+        const res = await fetch('/api/cloud-browser/status').then(function(r) { return r.json(); });
+        if (!res || !res.ok) return;
+        renderCloudBrowserState(res.state, res.status);
+      } catch (e) {
+        // ignore transient poll error
+      }
+    }
+
+    async function openCloudBrowserModal() {
+      cbOpen = true;
+      cbState = {
+        active: true,
+        mode: 'STARTING',
+        interactiveAllowed: false,
+        currentUrl: 'https://www.xiaohongshu.com/explore',
+        message: '正在启动云端浏览器（复用监控小号登录态）...',
+        frameDataUrl: null,
+        viewportWidth: 1366,
+        viewportHeight: 880,
+        hasFileInput: false
+      };
+      document.getElementById('cloudBrowserModal').classList.remove('hidden');
+      renderCloudBrowserState(cbState, currentState && currentState.status);
+      stopCloudBrowserPolling();
+      cbPollTimer = setInterval(pollCloudBrowserStatus, 900);
+      try {
+        const res = await fetch('/api/cloud-browser/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        }).then(function(r) { return r.json(); });
+        if (!cbOpen) return;
+        if (res) {
+          renderCloudBrowserState(res.state, res.status);
+          if (!res.ok && res.message) {
+            showToast(res.message, 'warn');
+          }
+        }
+      } catch (e) {
+        if (cbOpen) showToast('无法打开云端浏览器，请重试', 'danger');
+      }
+    }
+
+    async function closeCloudBrowserModal() {
+      cbOpen = false;
+      stopCloudBrowserPolling();
+      document.getElementById('cloudBrowserModal').classList.add('hidden');
+      cbState = null;
+      await fetch('/api/cloud-browser/close', { method: 'POST' }).catch(function() {});
+    }
+
+    async function cbSendAction(action) {
+      if (!cbOpen || cbActionBusy || isCloudBrowserLockedNow()) return;
+      cbActionBusy = true;
+      updateCloudBrowserCountdownUi();
+      try {
+        const res = await fetch('/api/cloud-browser/input', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(action)
+        }).then(function(r) { return r.json(); });
+        if (res) {
+          renderCloudBrowserState(res.state, res.status);
+          if (!res.ok && res.message) {
+            showToast(res.message, res.lockedForPatrol ? 'warn' : 'danger');
+          }
+        }
+      } catch (e) {
+        showToast('云端操作发送失败', 'danger');
+      } finally {
+        cbActionBusy = false;
+        updateCloudBrowserCountdownUi();
+      }
+    }
+
+    function handleCbScreenClick(e) {
+      if (!cbOpen || cbActionBusy || isCloudBrowserLockedNow()) return;
+      const img = document.getElementById('cbPreviewImg');
+      if (!img || img.classList.contains('hidden')) return;
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const vw = (cbState && cbState.viewportWidth) || 1366;
+      const vh = (cbState && cbState.viewportHeight) || 880;
+      const vx = Math.round(relX * vw);
+      const vy = Math.round(relY * vh);
+
+      const dot = document.getElementById('cbClickDot');
+      if (dot) {
+        dot.style.left = (relX * 100).toFixed(2) + '%';
+        dot.style.top = (relY * 100).toFixed(2) + '%';
+        dot.classList.remove('hidden');
+        setTimeout(function() { dot.classList.add('hidden'); }, 450);
+      }
+      cbSendAction({ type: 'click', x: vx, y: vy });
+    }
+
+    function handleCbScreenWheel(e) {
+      if (!cbOpen) return;
+      e.preventDefault();
+      if (cbActionBusy || isCloudBrowserLockedNow()) return;
+      const now = Date.now();
+      if (now - cbWheelLastSentAt < 280) return;
+      cbWheelLastSentAt = now;
+      const img = document.getElementById('cbPreviewImg');
+      const rect = img ? img.getBoundingClientRect() : null;
+      const vw = (cbState && cbState.viewportWidth) || 1366;
+      const vh = (cbState && cbState.viewportHeight) || 880;
+      const vx = rect && rect.width ? Math.round(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * vw) : Math.round(vw * 0.5);
+      const vy = rect && rect.height ? Math.round(Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) * vh) : Math.round(vh * 0.5);
+      const dy = Math.max(-900, Math.min(900, Math.round(e.deltaY * 1.4 || 320)));
+      cbSendAction({ type: 'wheel', x: vx, y: vy, deltaY: dy });
+    }
+
+    function cbSendWheel(deltaY) {
+      const vw = (cbState && cbState.viewportWidth) || 1366;
+      const vh = (cbState && cbState.viewportHeight) || 880;
+      cbSendAction({ type: 'wheel', x: Math.round(vw * 0.5), y: Math.round(vh * 0.5), deltaY: deltaY });
+    }
+
+    function cbNavigate(url) {
+      cbSendAction({ type: 'navigate', url: url });
+    }
+
+    function cbGoInputUrl() {
+      const input = document.getElementById('cbUrlInput');
+      const raw = (input && input.value || '').trim();
+      if (!raw) return;
+      cbNavigate(raw);
+    }
+
+    function handleCbUrlKeydown(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        cbGoInputUrl();
+      }
+    }
+
+    async function cbSendTypedText() {
+      const input = document.getElementById('cbKeyboardInput');
+      const text = input ? input.value : '';
+      if (!text) return;
+      if (isCloudBrowserLockedNow()) {
+        showToast('定时监控已接管，请待巡检完成后再发送', 'warn');
+        return;
+      }
+      input.value = '';
+      await cbSendAction({ type: 'type', text: text });
+    }
+
+    function handleCbKbdKeydown(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        cbSendTypedText();
+      }
+    }
+
+    function triggerCbFilePicker() {
+      if (isCloudBrowserLockedNow() || cbActionBusy) return;
+      const picker = document.getElementById('cbFileInput');
+      if (picker) {
+        picker.value = '';
+        picker.click();
+      }
+    }
+
+    async function handleCbFileUpload(e) {
+      const files = e.target && e.target.files ? Array.from(e.target.files) : [];
+      if (files.length === 0) return;
+      if (isCloudBrowserLockedNow()) {
+        showToast('定时监控已接管，暂不可上传图片', 'warn');
+        return;
+      }
+      cbActionBusy = true;
+      updateCloudBrowserCountdownUi();
+      showToast('正在上传 ' + files.length + ' 个文件到云端小红书...', 'ok');
+      try {
+        const fd = new FormData();
+        files.forEach(function(f) { fd.append('files', f); });
+        const res = await fetch('/api/cloud-browser/upload', {
+          method: 'POST',
+          body: fd
+        }).then(function(r) { return r.json(); });
+        if (res) {
+          renderCloudBrowserState(res.state, res.status);
+          showToast(res.message || (res.ok ? '上传成功' : '上传失败'), res.ok ? 'ok' : 'warn');
+        }
+      } catch (err) {
+        showToast('上传文件失败，请重试', 'danger');
+      } finally {
+        cbActionBusy = false;
+        updateCloudBrowserCountdownUi();
+      }
+    }
+
     async function openLogin() {
       if (currentState && currentState.status && currentState.status.isHeadlessServer) {
         openCloudLoginModal('qr', true);
@@ -5181,6 +5657,7 @@ export function renderDashboardHtml(): string {
       if (e.key === 'Escape') {
         if (!document.getElementById('lightbox').classList.contains('hidden')) return closeLightbox();
         if (!document.getElementById('confirmDialog').classList.contains('hidden')) return closeConfirm(false);
+        if (!document.getElementById('cloudBrowserModal').classList.contains('hidden')) return closeCloudBrowserModal();
         if (!document.getElementById('cloudLoginModal').classList.contains('hidden')) return closeCloudLoginModal();
         if (!document.getElementById('noteDrawer').classList.contains('hidden')) return closeDrawer();
         if (!document.getElementById('dailySummaryDrawer').classList.contains('hidden')) return closeDailySummaryDrawer();
@@ -5214,6 +5691,9 @@ export function renderDashboardHtml(): string {
     }
 
     window.addEventListener('pagehide', function() {
+      if (cbOpen && navigator.sendBeacon) {
+        navigator.sendBeacon('/api/cloud-browser/close');
+      }
       const st = currentState && currentState.status;
       if (st && st.cloudOnline && st.cloudStandbyOverridden) {
         try { sessionStorage.removeItem(CLOUD_OVERRIDE_SESSION_KEY); } catch (e) {}
