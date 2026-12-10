@@ -1,3 +1,8 @@
+/**
+ * @module notify/qq-mail
+ * 零外部依赖的 QQ 邮箱 SMTPS（smtp.qq.com:465 TLS）通知通道实现：
+ * 负责构建 UTF-8 HTML MIME 邮件并通过原生 node:tls 直连发送，支持自动识别 16 位授权码。
+ */
 import tls from 'node:tls';
 import { normalizeQqMailAddress, normalizeQqMailAuthCode } from '../shared/utils.ts';
 import type { NotificationChannel, PushPayload } from './bark.ts';
@@ -33,6 +38,9 @@ function chunkBase64(b64: string, width = 76): string {
   return lines.join('\r\n');
 }
 
+/**
+ * 构建带状态徽章、格式化正文与控制台直达链接的 HTML MIME 邮件原文。
+ */
 export function buildQqMailMimeMessage(opts: {
   from: string;
   to: string;

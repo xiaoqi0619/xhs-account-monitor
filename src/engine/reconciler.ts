@@ -1,3 +1,9 @@
+/**
+ * @module engine/reconciler
+ * 每日汇总构建与精确时间补全引擎：
+ * 利用小红书跨过次日 0 点后将前一天相对时间刷新为「昨天 HH:mm」的特性补全精确发布时间，
+ * 同时汇总当日账号前后资料对比、24 小时活动分布柱状图与带近似时间区间的动态时间线。
+ */
 import type {
   AppConfig,
   DailyActivityTimelineItem,

@@ -1,3 +1,10 @@
+/**
+ * @module collector/xhs-collector
+ * Playwright 小红书采集与云端远程浏览器内核（XhsCollector）：
+ * 1. 基于持久化 browser-profile 复用小白号登录态，结合 API 拦截与 DOM 兜底采集主页/详情/评论；
+ * 2. 模拟真人变速滚轮浏览、乱序点帖与 AbortSignal 秒级中断，降低异地/高频风控；
+ * 3. 提供云端网页扫码（含完整手动操作页）、Cookie 导入导出以及原生二进制 JPEG 推流的云端远程浏览器。
+ */
 import {
   chromium,
   type BrowserContext,
@@ -481,6 +488,9 @@ export function parseImportedCookiesInput(rawInput: string): Cookie[] {
 const DEFAULT_CLOUD_BROWSER_URL = 'https://www.xiaohongshu.com/explore';
 const CLOUD_BROWSER_INACTIVITY_MS = 3 * 60_000; // 3 分钟无页面轮询自动释放无头浏览器内存
 
+/**
+ * 校验并清洗云端浏览器目标地址，严格放行 http/https 协议，拦截 javascript:/file: 等非法协议。
+ */
 export function sanitizeCloudBrowserUrl(raw?: string): string {
   const s = String(raw || '').trim();
   if (!s) return DEFAULT_CLOUD_BROWSER_URL;
@@ -499,6 +509,9 @@ export function sanitizeCloudBrowserUrl(raw?: string): string {
   }
 }
 
+/**
+ * 判断当前云端浏览器页面是否已进入小红书创作者发帖页（用于安全解锁「上传图片发帖」按钮）。
+ */
 export function isCloudBrowserPublishPageUrl(rawUrl?: string): boolean {
   try {
     const u = new URL(String(rawUrl || ''));
@@ -513,6 +526,7 @@ export function isCloudBrowserPublishPageUrl(rawUrl?: string): boolean {
   }
 }
 
+/** 小红书浏览器采集器与云端交互会话管理器（单实例独占持久化 browser-profile 锁） */
 export class XhsCollector {
   private config: AppConfig;
   private qrCancelRequested = false;
@@ -731,7 +745,7 @@ export class XhsCollector {
         frameSeq: this.getEffectiveFrameSeq(
           Math.max(this.cloudBrowserState.frameSeq, this.livePatrolFrameSeq)
         ),
-        message: '监控巡检进行中（只读围观，结束后弹出页面选择）',
+        message: '正在自动检查，结束后弹出页面选择',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -763,7 +777,7 @@ export class XhsCollector {
         interactiveAllowed: false,
         currentUrl: this.config.targetProfileUrl || this.cloudBrowserLastUrl,
         frameSeq: seq,
-        message: '本轮笔记检查已完成，请选择回到小红书首页或留在当前被监控小红书主页',
+        message: '检查已完成，请选择回到首页或留在本页',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -794,7 +808,7 @@ export class XhsCollector {
         frameSeq: this.getEffectiveFrameSeq(
           this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq
         ),
-        message: '监控巡检进行中（只读围观，结束后弹出页面选择）',
+        message: '正在自动检查，结束后弹出页面选择',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -925,7 +939,7 @@ export class XhsCollector {
           mode: 'INTERACTIVE',
           interactiveAllowed: true,
           currentUrl: page.url() || targetUrl,
-          message: '云端浏览器已就绪，可正常点击、滚轮浏览、评论或进入创作者中心发帖',
+          message: '云端浏览器已就绪',
           updatedAt: nowIso(),
         };
         await this.captureCloudBrowserFrame(page, 52, true);
@@ -977,8 +991,8 @@ export class XhsCollector {
           this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq
         ),
         message: opts?.patrolProgressText
-          ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
-          : '监控巡检进行中（只读围观，结束后弹出页面选择）',
+          ? `正在自动检查：${opts.patrolProgressText}`
+          : '正在自动检查，结束后弹出页面选择',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -999,7 +1013,7 @@ export class XhsCollector {
         ...this.cloudBrowserState,
         frameSeq: effectiveSeq,
         interactiveAllowed: false,
-        message: '定时监控已到点，正在锁定操作并准备开始巡检...',
+        message: '即将开始检查，暂不可操作',
         updatedAt: nowIso(),
       };
     }
@@ -1080,7 +1094,7 @@ export class XhsCollector {
     ) {
       return {
         ok: false,
-        message: '当前监控巡检接管中或云端浏览器未就绪，暂不可操作',
+        message: '当前正在检查或页面未就绪，暂不可操作',
         state: { ...this.cloudBrowserState },
       };
     }
@@ -1125,7 +1139,7 @@ export class XhsCollector {
     ) {
       return {
         ok: false,
-        message: '当前监控巡检接管中或云端浏览器未就绪，暂不可上传图片',
+        message: '当前正在检查或页面未就绪，暂不可上传',
         state: { ...this.cloudBrowserState },
       };
     }
@@ -1634,7 +1648,7 @@ export class XhsCollector {
               ...this.webQrState,
               active: true,
               status: 'WAITING_SCAN',
-              message: '检测到平台安全验证，可点击下方「完整交互页面」手动操作或切换「导入 Cookie」同步',
+              message: '检测到安全验证，请点击「网页手动操作」完成验证或改用导入 Cookie',
               qrImageDataUrl: shot || this.webQrState.qrImageDataUrl,
               updatedAt: nowIso(),
             };

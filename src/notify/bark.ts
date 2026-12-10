@@ -1,5 +1,11 @@
+/**
+ * @module notify/bark
+ * iOS Bark 手机推送通道实现：
+ * 支持自动解析 22 位 Key / 推送 URL，并在填入 64 位 APNs Device Token 时自动向 Bark 服务器换取 Key。
+ */
 import { normalizeBarkInput } from '../shared/utils.ts';
 
+/** 单次推送通知的标准载荷结构 */
 export interface PushPayload {
   title: string;
   body: string;
@@ -8,12 +14,14 @@ export interface PushPayload {
   url?: string;
 }
 
+/** 所有通知渠道统一实现的抽象接口 */
 export interface NotificationChannel {
   readonly name: string;
   isConfigured(): boolean;
   send(payload: PushPayload): Promise<{ ok: boolean; error?: string }>;
 }
 
+/** 基于 HTTP POST 的 Bark 手机推送实现 */
 export class BarkNotifier implements NotificationChannel {
   readonly name = 'Bark';
   private serverUrl: string;

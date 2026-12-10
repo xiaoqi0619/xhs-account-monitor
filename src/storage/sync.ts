@@ -1,3 +1,9 @@
+/**
+ * @module storage/sync
+ * 本地 ⇄ 云端无损合并同步引擎：
+ * 负责导出/智能合并可同步配置（自动隔离本机路径与端口）、全表幂等去重合并数据库，
+ * 以及通过安全路径白名单并发增量传输缺失图文与报告文件。
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { refreshAllReviewAnalyticsSnapshots } from '../engine/analytics.ts';
@@ -41,6 +47,9 @@ const SYNCABLE_CONFIG_KEYS = [
 
 export type SyncableAppConfig = Pick<AppConfig, (typeof SYNCABLE_CONFIG_KEYS)[number]>;
 
+/**
+ * 提取允许在本地与云端之间安全同步的配置字段子集。
+ */
 export function extractSyncableConfig(config: Partial<AppConfig>): Partial<SyncableAppConfig> {
   const out: Partial<SyncableAppConfig> = {};
   for (const key of SYNCABLE_CONFIG_KEYS) {
@@ -135,6 +144,9 @@ export function mergeSyncableConfig(params: {
   return { merged, changed, effectiveUpdatedAt };
 }
 
+/**
+ * 校验并标准化同步文件相对路径（仅允许 photos/ 与 reports/，严格拦截路径穿越与隐藏文件）。
+ */
 export function normalizeSyncRelPath(rawRelPath: string): string | null {
   const cleaned = String(rawRelPath || '')
     .replace(/\\/g, '/')
@@ -165,6 +177,9 @@ function resolveSafeSyncDiskPath(relPath: string, storageRoot = STORAGE_ROOT): s
   return target;
 }
 
+/**
+ * 递归扫描本地 storage/photos 与 storage/reports 下可同步文件清单及其字节大小。
+ */
 export function listLocalSyncFiles(storageRoot = STORAGE_ROOT): SyncFileEntry[] {
   const entries: SyncFileEntry[] = [];
 
@@ -202,6 +217,9 @@ export function listLocalSyncFiles(storageRoot = STORAGE_ROOT): SyncFileEntry[] 
   return entries;
 }
 
+/**
+ * 按安全白名单路径读取单个本地同步文件字节内容，越权或超限返回 null。
+ */
 export function readLocalSyncFile(relPath: string, storageRoot = STORAGE_ROOT): Buffer | null {
   const diskPath = resolveSafeSyncDiskPath(relPath, storageRoot);
   if (!diskPath || !fs.existsSync(diskPath)) return null;
@@ -210,6 +228,9 @@ export function readLocalSyncFile(relPath: string, storageRoot = STORAGE_ROOT): 
   return fs.readFileSync(diskPath);
 }
 
+/**
+ * 按安全白名单路径写入同步文件（单文件上限 50MB），自动创建父目录。
+ */
 export function writeLocalSyncFile(
   relPath: string,
   data: Buffer,
@@ -280,6 +301,9 @@ interface CloudSyncOptions {
   onProgress?: (msg: string) => void;
 }
 
+/**
+ * 执行一次完整的本地 ⇄ 云端同步流程（支持 BOTH 双向合并、PUSH 本地推云端、PULL 云端拉本地）。
+ */
 export async function executeCloudSync(
   db: MonitorDatabase,
   options: CloudSyncOptions

@@ -1,3 +1,9 @@
+/**
+ * @module web/server
+ * 基于 Hono 的本地/云端 Web 控制台与 REST API 路由层（createWebApp）：
+ * 提供概览/备份/对比/复盘分析接口、手动检查与暂停控制、云端网页扫码与 Cookie 同步、
+ * 云端远程浏览器（含原生二进制 JPEG 帧直出与本地选图内存转发），以及双端无损合并同步接口。
+ */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,6 +73,9 @@ function getMimeType(ext: string): string {
   }
 }
 
+/**
+ * 创建 Hono Web 控制台与 REST API 应用实例（支持传入隔离 storageRoot 供自动化测试使用）。
+ */
 export function createWebApp(
   db: MonitorDatabase,
   scheduler: MonitorScheduler,
@@ -331,10 +340,30 @@ export function createWebApp(
     if (activeUserId) {
       const savedSnapshot = db.getReviewAnalyticsSnapshot(activeUserId, range);
       if (savedSnapshot) {
-        return c.json({ ok: true, analytics: savedSnapshot });
+        const ownerRedId = String(db.getLatestProfile(activeUserId)?.redId || '').trim();
+        const needsCommenterUpgrade =
+          Array.isArray(savedSnapshot.topCommenters) &&
+          savedSnapshot.topCommenters.some(
+            (u) =>
+              !u.lastNoteId ||
+              !u.lastCommentId ||
+              (u.userId && u.userId === activeUserId) ||
+              (ownerRedId && u.userRedId && u.userRedId === ownerRedId)
+          );
+        if (!needsCommenterUpgrade) {
+          return c.json({ ok: true, analytics: savedSnapshot });
+        }
+        // 兼容旧版存档：仅原地更新常客榜字段并剔除被监控人本人，保持原存档时间不变
+        const refreshed = buildMultiDayProfileAnalytics(db, activeUserId, range);
+        const upgraded = {
+          ...savedSnapshot,
+          topCommenters: refreshed.topCommenters,
+        };
+        db.saveReviewAnalyticsSnapshot(activeUserId, range, upgraded);
+        return c.json({ ok: true, analytics: upgraded });
       }
     }
-    // 仅在首次无存档时现场生成并落盘；之后仅在巡检完成或云端同步有新数据时刷新存档时间
+    // 仅在首次无存档时现场生成并落盘；之后仅在检查完成或云端同步有新数据时刷新更新时间
     const analytics = buildMultiDayProfileAnalytics(db, activeUserId, range);
     return c.json({ ok: true, analytics });
   });

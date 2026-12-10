@@ -1,3 +1,9 @@
+/**
+ * @module web/auth
+ * Web 控制台可选公网访问密码鉴权模块：
+ * 仅在配置 WEB_PASSWORD 时生效，提供防爆破限流、HMAC-SHA256 会话 Cookie 签发/校验，
+ * 以及带明文切换眼睛图标的独立登录页渲染。
+ */
 import crypto from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getWebAuthPassword } from '../shared/utils.ts';
@@ -44,6 +50,9 @@ function verifySessionToken(
   return crypto.timingSafeEqual(a, b);
 }
 
+/**
+ * 使用常量时间摘要比对校验明文密码，防止时序侧信道泄露。
+ */
 export function verifyPlainPassword(input: string, expected: string): boolean {
   if (!expected) return true;
   const a = crypto.createHash('sha256').update(String(input || ''), 'utf8').digest();
@@ -76,6 +85,9 @@ function isHttpsRequest(c: Context): boolean {
   return c.req.url.startsWith('https://');
 }
 
+/**
+ * 签发有效期 30 天的 HttpOnly 会话 Set-Cookie 响应头（仅在 HTTPS 请求下附加 Secure 标记）。
+ */
 export function createSessionCookieHeader(c: Context, password: string, db: MonitorDatabase): string {
   const salt = getOrCreateAuthSalt(db);
   const exp = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
@@ -86,11 +98,17 @@ export function createSessionCookieHeader(c: Context, password: string, db: Moni
   )}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SECONDS}${secureFlag}`;
 }
 
+/**
+ * 生成用于退出登录的过期 Set-Cookie 清除响应头。
+ */
 export function clearSessionCookieHeader(c: Context): string {
   const secureFlag = isHttpsRequest(c) ? '; Secure' : '';
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`;
 }
 
+/**
+ * 检查当前客户端 IP 是否触发登录失败频率限制（10 分钟内连续失败 10 次锁定）。
+ */
 export function checkLoginRateLimit(c: Context): { blocked: boolean; retryMinutes: number } {
   const ip = getClientIp(c);
   const now = Date.now();
@@ -117,6 +135,9 @@ export function clearLoginFailures(c: Context): void {
   failedAttemptsByIp.delete(getClientIp(c));
 }
 
+/**
+ * 创建 Hono 全局访问密码鉴权中间件（未配置密码时零侵入自动放行；始终放行 /api/health 与登录路由）。
+ */
 export function createWebAuthMiddleware(db: MonitorDatabase): MiddlewareHandler {
   return async (c, next) => {
     const password = getWebAuthPassword();
@@ -150,6 +171,9 @@ export function createWebAuthMiddleware(db: MonitorDatabase): MiddlewareHandler 
   };
 }
 
+/**
+ * 渲染独立公网访问密码登录页 HTML。
+ */
 export function renderLoginPageHtml(): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">

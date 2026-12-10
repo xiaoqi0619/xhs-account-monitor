@@ -1,3 +1,9 @@
+/**
+ * @module main
+ * 小红书账号监控系统主入口：
+ * 负责加载环境变量与本地配置、初始化 SQLite 数据库、拉起定时调度器与 Hono Web 控制台，
+ * 并在退出信号到来时优雅关闭浏览器会话与数据库连接。
+ */
 import { exec } from 'node:child_process';
 import { serve } from '@hono/node-server';
 import { MonitorScheduler } from './engine/scheduler.ts';
@@ -12,6 +18,9 @@ import {
 import { MonitorDatabase } from './storage/database.ts';
 import { createWebApp } from './web/server.ts';
 
+/**
+ * 仅在本地桌面环境下自动用系统默认浏览器打开控制台地址；云端/无头模式自动跳过。
+ */
 function openBrowserUrl(url: string): void {
   if (
     process.argv.includes('--no-open') ||
@@ -25,6 +34,9 @@ function openBrowserUrl(url: string): void {
   }
 }
 
+/**
+ * 启动服务主流程：初始化存储目录、数据库、调度器与 HTTP 控制台，并注册 SIGINT/SIGTERM 清理钩子。
+ */
 async function bootstrap(): Promise<void> {
   loadDotEnvOnce();
   ensureAllDirectories();

@@ -1,3 +1,9 @@
+/**
+ * @module storage/file-store
+ * 本地文件归档层：
+ * 负责永久保存账号历史头像、笔记原图、评论配图、单篇「笔记图文信息备份.json」、
+ * 每日 JSONL 流水日志与每日汇总报告文件到 storage/ 对应目录。
+ */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -393,7 +399,7 @@ export function appendProfileChangeLogFile(dateKey: string, record: Record<strin
 }
 
 /**
- * 保存次日0点汇总与时间对照报告文件到 storage/reports/
+ * 保存每日汇总 JSON 与 Markdown 报告文件到 storage/reports/。
  */
 export function writeDailyReportFiles(
   dateKey: string,

@@ -1,3 +1,9 @@
+/**
+ * @module engine/analytics
+ * 复盘分析与每日汇总月历引擎：
+ * 从本地备份与变动记录提取月度有/无动静日历、多周期账号数据变化、互动常客榜（排除本人）与高频作品，
+ * 并负责持久化刷新 review_analytics_snapshots 存档。
+ */
 import type {
   AnalyticsRangeKey,
   DailyAnalyticsReport,

@@ -1,3 +1,9 @@
+/**
+ * @module engine/diff-engine
+ * 核心数据比对与归档引擎（processCollectResult）：
+ * 负责将每轮采集快照与本地 SQLite 历史基线逐项比对，检测删帖、改文（含同图 CDN 签名防误报）、
+ * 新增/删除评论（含折叠老评论双向防误报）、换头像、IP 属地与资料变更，并落盘图文备份与事件流水。
+ */
 import type {
   AppConfig,
   CollectResult,
@@ -1324,9 +1330,9 @@ export async function processCollectResult(
               firstCapturedTime: formatDateTime(runNow),
               lastSeenAliveTime: null,
               detectedChangeTime: formatDateTime(runNow),
-              estimatedActionTimeText: `评论出现于原笔记发布后 ${formatDurationMinutes(
+              estimatedActionTimeText: `发布于笔记发出后 ${formatDurationMinutes(
                 afterNoteMinutes
-              )}（本地捕获时刻 ${formatDateTime(runNow)}）`,
+              )}（记录于 ${formatDateTime(runNow)}）`,
               survivalMinutes: afterNoteMinutes,
               summaryText: compSummary,
             });
@@ -1426,7 +1432,7 @@ export async function processCollectResult(
 
             const delSummary = `笔记《${parentNote.title}》（笔记时间：${savedNotePubTime}）下 @${oldAuthorDisplay} 的评论已被删除！原评论时间：${savedCommentTime} | 大概删除时间：${
               delWindow.windowText
-            }（存活约 ${formatDurationMinutes(survivalMins)}） | 本地备份评论原文：「${oldC.content}」`;
+            }（存活约 ${formatDurationMinutes(survivalMins)}） | 原评论内容：「${oldC.content}」`;
 
             pushComparison({
               dateKey,
@@ -1569,8 +1575,8 @@ export async function processCollectResult(
         });
         pushEvent({
           eventType: 'NOTE_SUSPECTED',
-          title: `【疑似隐藏/删除待二次确认】《${truncateText(oldNote.title, 26)}》`,
-          body: `全量主页目录未见该笔记，将在下一轮高频巡视二次核验（上次确认存活：${formatDateTime(
+          title: `【疑似隐藏/删除】《${truncateText(oldNote.title, 26)}》`,
+          body: `主页暂未发现该笔记，下轮将再次确认（上次确认存在：${formatDateTime(
             oldNote.lastSeenAt
           )}）`,
           noteId: oldNote.noteId,
@@ -1642,10 +1648,10 @@ export async function processCollectResult(
     const stats = db.getArchiveStats(profile.userId);
     pushEvent({
       eventType: 'BASELINE_READY',
-      title: `【首次全量存档完成】${displayName}`,
-      body: `已全量备份账号现有 ${incomingNotes.length} 篇笔记（含全部高清照片、原始发布时间）、${stats.totalComments} 条历史评论及初始 IP 属地基线（${
+      title: `【首次备份完成】${displayName}`,
+      body: `已备份账号现有 ${incomingNotes.length} 篇笔记（含全部原图与发布时间）、${stats.totalComments} 条历史评论，当前 IP 属地（${
         cleanCurrentIp || '未显示'
-      }）到本地 storage 仓库。后续任何删帖、改文、新评论、删评论、换头像与 IP 属地变化均将自动记录对比！`,
+      }）。后续删帖、改文、新评论、删评论、换头像与 IP 变更都将自动记录！`,
       level: 'timeSensitive',
       shouldPush: true,
       triggersBurst: false,

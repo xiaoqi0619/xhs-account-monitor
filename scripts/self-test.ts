@@ -1,3 +1,9 @@
+/**
+ * @module scripts/self-test
+ * 全链路 14 大核心场景自动化自检脚本：
+ * 覆盖首次全量备份、新发/改文/删帖/删评、折叠老评论防误报、多账号隔离、云端密码鉴权、
+ * 双端无损合并同步、夜间模式、每日汇总与复盘分析、云端在线本地待机，以及云端浏览器全套状态机。
+ */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -664,9 +670,14 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('syncServerClockOffset') &&
         htmlBody.includes('loadCloudBrowserFrame') &&
         htmlBody.includes('cbPostPatrolDialog') &&
+        htmlBody.includes('cbRunNowBtn') &&
+        htmlBody.includes('cbFullScanBtn') &&
+        htmlBody.includes('confirmInfoTip') &&
+        htmlBody.includes('cloudOnlineTip') &&
+        htmlBody.includes('openCommenterLatestInArchive') &&
         htmlBody.includes("choosePostPatrolDestination('home')") &&
         htmlBody.includes("choosePostPatrolDestination('monitored')"),
-      '云端浏览器应使用二进制 Blob 安全帧加载、防抖动时钟校准与巡检后去向选择弹窗'
+      '云端浏览器应包含立即检查/检查全部笔记按钮、二进制 Blob 安全帧加载、去向弹窗与弹窗小图标详注，常客榜支持直达留言'
     );
     const scriptMatch = htmlBody.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch && scriptMatch[1], 'Web 控制台应包含内联前端脚本');
@@ -1827,11 +1838,52 @@ async function runSelfTest(): Promise<void> {
       true
     );
 
-    // 11.3 复盘分析提取与本地库持久化存储（作息规律 + 互动常客榜 + IP 足迹 + 活跃作品）
+    // 11.3 复盘分析提取与本地库持久化存储（互动常客榜排除本人+最近互动定位 + 数据变化 + 高频作品）
+    // 插入一条被监控人本人的回复评论，校验常客榜必须排除本人，且外部评论者必须带最近一次互动的 lastNoteId / lastCommentId
+    db.upsertComment({
+      commentId: 'c_owner_self_reply',
+      noteId: 'selftest_old_note',
+      parentId: 'c_new_on_old',
+      userId: 'test_uid_001',
+      userRedId: 'red_001',
+      userXsecToken: '',
+      nickname: '测试博主改名版',
+      userAvatar: '',
+      targetUserId: 'u_fan_3',
+      targetRedId: 'xhs_arch_99',
+      targetNickname: '考古网友C',
+      content: '谢谢考古！',
+      pictureUrls: [],
+      localPhotoPaths: [],
+      createdAt: new Date(2099, 4, 2, 10, 0, 0).getTime(),
+      firstRenderedTimeText: '10分钟前',
+      latestRenderedTimeText: '10分钟前',
+      verifiedCreatedMs: new Date(2099, 4, 2, 10, 0, 0).getTime(),
+      verifiedTimeText: '2099-05-02 10:00:00',
+      ipLocation: '广东',
+      likeCountRaw: '0',
+      status: 'ACTIVE',
+      isBaseline: false,
+      firstSeenAt: '2099-05-02T02:05:00.000Z',
+      firstSeenDateKey: '2099-05-02',
+      lastSeenAt: '2099-05-02T02:05:00.000Z',
+      deletedDetectedAt: null,
+      estimatedDeleteWindow: null,
+    });
     const profileAnalytics = buildMultiDayProfileAnalytics(db, 'test_uid_001', 'all', '2099-05-10');
     assert.ok(profileAnalytics.daysMonitored >= 2, '复盘分析应统计全部已监控天数');
     assert.ok(profileAnalytics.activeDays >= 1, '复盘分析应统计有动静天数');
     assert.ok(profileAnalytics.topCommenters.length >= 1, '复盘分析应聚合出互动常客榜');
+    assert.ok(
+      !profileAnalytics.topCommenters.some(
+        (u) => u.userId === 'test_uid_001' || u.userRedId === 'red_001'
+      ),
+      '互动常客榜必须排除被监控人本人'
+    );
+    assert.ok(
+      profileAnalytics.topCommenters.every((u) => Boolean(u.lastNoteId) && Boolean(u.lastCommentId)),
+      '互动常客榜每位评论者必须携带最近一次互动的 lastNoteId 与 lastCommentId 以支持点击直达留言'
+    );
     assert.ok(profileAnalytics.ipFootprint.length >= 2, '复盘分析应汇总历史 IP 城市足迹');
     assert.ok(profileAnalytics.topActiveNotes.length >= 1, '复盘分析应汇总高频互动作品');
     const savedAllSnapshot = db.getReviewAnalyticsSnapshot('test_uid_001', 'all');

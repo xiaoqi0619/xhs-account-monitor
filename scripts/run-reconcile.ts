@@ -1,3 +1,7 @@
+/**
+ * @module scripts/run-reconcile
+ * 命令行辅助脚本：手动触发指定日期（默认昨天）的精确时间补全与每日汇总更新；传 --offline 可仅离线重算。
+ */
 import { MonitorScheduler } from '../src/engine/scheduler.ts';
 import { getYesterdayDateKey, loadConfig } from '../src/shared/utils.ts';
 import { MonitorDatabase } from '../src/storage/database.ts';

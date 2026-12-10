@@ -1,3 +1,9 @@
+/**
+ * @module storage/database
+ * 基于 Node.js 原生 node:sqlite 的持久化存储层（MonitorDatabase）：
+ * 管理目标账号快照、笔记/评论/版本记录、头像/IP/资料历史轨迹、变动对比、每日汇总与复盘存档表，
+ * 提供多账号完全隔离查询与全表幂等去重合并导入/导出能力。
+ */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,6 +42,9 @@ import {
   nowIso,
 } from '../shared/utils.ts';
 
+/**
+ * SQLite 持久化数据库访问层：封装表结构迁移、单账号隔离查询、历史轨迹写入与双端幂等合并导入导出。
+ */
 export class MonitorDatabase {
   private db: DatabaseSync;
 
@@ -2462,6 +2471,11 @@ export class MonitorDatabase {
     return { first: mapRow(first), last: mapRow(last) };
   }
 
+  /**
+   * 统计指定被监控账号在时间范围内的互动常客榜：
+   * - 按 userId / redId 精确排除被监控人本人评论（不按昵称排除，避免误杀同名网友）；
+   * - 按评论真实发布时间（verified_created_ms -> created_at -> first_seen_at）取最近一次互动及对应 noteId/commentId，支持点击直达留言。
+   */
   getTopCommentersForUser(
     userId: string,
     startDateKey?: string,
@@ -2476,57 +2490,146 @@ export class MonitorDatabase {
     activeCount: number;
     deletedCount: number;
     lastCommentAt: string;
+    lastNoteId: string;
+    lastCommentId: string;
   }> {
     const safeLimit = Math.max(1, Math.min(50, limit));
     const hasRange = Boolean(startDateKey && endDateKey);
+    const ownerRedId = String(this.getLatestProfile(userId)?.redId || '').trim();
     const sql = hasRange
       ? `SELECT
-           CASE WHEN c.user_id != '' THEN c.user_id ELSE c.nickname END AS group_key,
-           MAX(c.user_id) AS user_id,
-           MAX(c.nickname) AS nickname,
-           MAX(CASE WHEN c.user_red_id != '' THEN c.user_red_id ELSE '' END) AS user_red_id,
-           MAX(CASE WHEN c.ip_location != '' THEN c.ip_location ELSE '' END) AS ip_location,
-           COUNT(*) AS comment_count,
-           SUM(CASE WHEN c.status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_count,
-           SUM(CASE WHEN c.status = 'DELETED' THEN 1 ELSE 0 END) AS deleted_count,
-           MAX(c.first_seen_at) AS last_comment_at
+           c.comment_id,
+           c.note_id,
+           c.user_id,
+           c.user_red_id,
+           c.nickname,
+           c.ip_location,
+           c.status,
+           c.verified_created_ms,
+           c.created_at,
+           c.first_seen_at
          FROM comments c
          INNER JOIN notes n ON n.note_id = c.note_id
          WHERE n.user_id = ?
            AND c.first_seen_date_key >= ?
-           AND c.first_seen_date_key <= ?
-         GROUP BY group_key
-         ORDER BY comment_count DESC, last_comment_at DESC
-         LIMIT ?`
+           AND c.first_seen_date_key <= ?`
       : `SELECT
-           CASE WHEN c.user_id != '' THEN c.user_id ELSE c.nickname END AS group_key,
-           MAX(c.user_id) AS user_id,
-           MAX(c.nickname) AS nickname,
-           MAX(CASE WHEN c.user_red_id != '' THEN c.user_red_id ELSE '' END) AS user_red_id,
-           MAX(CASE WHEN c.ip_location != '' THEN c.ip_location ELSE '' END) AS ip_location,
-           COUNT(*) AS comment_count,
-           SUM(CASE WHEN c.status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_count,
-           SUM(CASE WHEN c.status = 'DELETED' THEN 1 ELSE 0 END) AS deleted_count,
-           MAX(c.first_seen_at) AS last_comment_at
+           c.comment_id,
+           c.note_id,
+           c.user_id,
+           c.user_red_id,
+           c.nickname,
+           c.ip_location,
+           c.status,
+           c.verified_created_ms,
+           c.created_at,
+           c.first_seen_at
          FROM comments c
          INNER JOIN notes n ON n.note_id = c.note_id
-         WHERE n.user_id = ?
-         GROUP BY group_key
-         ORDER BY comment_count DESC, last_comment_at DESC
-         LIMIT ?`;
+         WHERE n.user_id = ?`;
+
     const rows = (hasRange
-      ? this.db.prepare(sql).all(userId, startDateKey!, endDateKey!, safeLimit)
-      : this.db.prepare(sql).all(userId, safeLimit)) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      userId: String(r.user_id || ''),
-      nickname: String(r.nickname || '匿名用户'),
-      userRedId: String(r.user_red_id || ''),
-      ipLocation: String(r.ip_location || ''),
-      commentCount: Number(r.comment_count || 0),
-      activeCount: Number(r.active_count || 0),
-      deletedCount: Number(r.deleted_count || 0),
-      lastCommentAt: String(r.last_comment_at || ''),
-    }));
+      ? this.db.prepare(sql).all(userId, startDateKey!, endDateKey!)
+      : this.db.prepare(sql).all(userId)) as Array<Record<string, unknown>>;
+
+    interface Bucket {
+      userId: string;
+      nickname: string;
+      userRedId: string;
+      ipLocation: string;
+      commentCount: number;
+      activeCount: number;
+      deletedCount: number;
+      lastCommentMs: number;
+      lastSeenIso: string;
+      lastCommentAt: string;
+      lastNoteId: string;
+      lastCommentId: string;
+    }
+
+    const buckets = new Map<string, Bucket>();
+    for (const r of rows) {
+      const rowUserId = String(r.user_id || '').trim();
+      const rowRedId = String(r.user_red_id || '').trim();
+      const rowNick = String(r.nickname || '').trim() || '匿名用户';
+
+      // 精确排除被监控账号本人的评论或回复
+      if (rowUserId && rowUserId === userId) continue;
+      if (ownerRedId && rowRedId && rowRedId === ownerRedId) continue;
+
+      const groupKey = rowUserId || rowRedId || rowNick;
+      const verifiedMs = Number(r.verified_created_ms || 0);
+      const createdMs = Number(r.created_at || 0);
+      const firstSeenIso = String(r.first_seen_at || '');
+      const firstSeenMs = Date.parse(firstSeenIso) || 0;
+      const effectiveMs =
+        verifiedMs > 0 ? verifiedMs : createdMs > 0 ? createdMs : firstSeenMs;
+      const effectiveIso = effectiveMs > 0 ? new Date(effectiveMs).toISOString() : firstSeenIso;
+      const isDeleted = String(r.status || '') === 'DELETED';
+      const rowIp = String(r.ip_location || '').trim();
+      const rowNoteId = String(r.note_id || '').trim();
+      const rowCommentId = String(r.comment_id || '').trim();
+
+      let b = buckets.get(groupKey);
+      if (!b) {
+        b = {
+          userId: rowUserId,
+          nickname: rowNick,
+          userRedId: rowRedId,
+          ipLocation: rowIp,
+          commentCount: 0,
+          activeCount: 0,
+          deletedCount: 0,
+          lastCommentMs: -1,
+          lastSeenIso: '',
+          lastCommentAt: effectiveIso,
+          lastNoteId: rowNoteId,
+          lastCommentId: rowCommentId,
+        };
+        buckets.set(groupKey, b);
+      }
+
+      b.commentCount++;
+      if (isDeleted) b.deletedCount++;
+      else b.activeCount++;
+
+      if (!b.userId && rowUserId) b.userId = rowUserId;
+      if (!b.userRedId && rowRedId) b.userRedId = rowRedId;
+      if (!b.ipLocation && rowIp) b.ipLocation = rowIp;
+
+      const isNewer =
+        effectiveMs > b.lastCommentMs ||
+        (effectiveMs === b.lastCommentMs && firstSeenIso > b.lastSeenIso);
+      if (isNewer) {
+        b.lastCommentMs = effectiveMs;
+        b.lastSeenIso = firstSeenIso;
+        b.lastCommentAt = effectiveIso;
+        b.lastNoteId = rowNoteId;
+        b.lastCommentId = rowCommentId;
+        if (rowNick && rowNick !== '匿名用户') b.nickname = rowNick;
+        if (rowRedId) b.userRedId = rowRedId;
+        if (rowIp) b.ipLocation = rowIp;
+      }
+    }
+
+    return Array.from(buckets.values())
+      .sort((a, b) => {
+        if (b.commentCount !== a.commentCount) return b.commentCount - a.commentCount;
+        return b.lastCommentMs - a.lastCommentMs;
+      })
+      .slice(0, safeLimit)
+      .map((b) => ({
+        userId: b.userId,
+        nickname: b.nickname,
+        userRedId: b.userRedId,
+        ipLocation: b.ipLocation,
+        commentCount: b.commentCount,
+        activeCount: b.activeCount,
+        deletedCount: b.deletedCount,
+        lastCommentAt: b.lastCommentAt,
+        lastNoteId: b.lastNoteId,
+        lastCommentId: b.lastCommentId,
+      }));
   }
 
   getIpFootprintForUser(

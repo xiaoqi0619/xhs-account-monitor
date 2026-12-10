@@ -1,3 +1,8 @@
+/**
+ * @module notify/index
+ * 多渠道通知分发中心（NotificationHub）：
+ * 统一管理 Bark 与 QQ 邮箱渠道，负责将监控事件组装跳转锚点并批量推送，同时回写数据库推送状态。
+ */
 import type { AppConfig, MonitorEvent } from '../shared/types.ts';
 import { resolveDashboardBaseUrl } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
@@ -6,6 +11,7 @@ import { QqMailNotifier } from './qq-mail.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** 统一通知分发中心：聚合已启用的所有推送渠道并负责事件路由与状态回写 */
 export class NotificationHub {
   private channels: NotificationChannel[] = [];
   private barkChannel: BarkNotifier;

@@ -1,3 +1,9 @@
+/**
+ * @module shared/utils
+ * 全项目通用工具模块：
+ * 提供 .env 加载、本地配置读写与归一化、小红书时间/数字/IP/资料清洗、
+ * CDN 图片资源 Key 提取与高清去重，以及区间时间估算等纯函数。
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -41,6 +47,9 @@ export function loadDotEnvOnce(envFilePath = path.join(PROJECT_ROOT, '.env')): v
   }
 }
 
+/**
+ * 判断当前是否运行在无桌面云端环境（显式设置 XHS_CLOUD_MODE 或无 DISPLAY 的 Linux）。
+ */
 export function isHeadlessServerEnv(): boolean {
   if (process.env.XHS_CLOUD_MODE === '1' || process.env.XHS_CLOUD_MODE === 'true') {
     return true;
@@ -52,11 +61,17 @@ export function isHeadlessServerEnv(): boolean {
   );
 }
 
+/**
+ * 读取控制台公网访问密码（支持 WEB_PASSWORD 与 XHS_ACCESS_PASSWORD 环境变量）。
+ */
 export function getWebAuthPassword(): string {
   loadDotEnvOnce();
   return String(process.env.WEB_PASSWORD || process.env.XHS_ACCESS_PASSWORD || '').trim();
 }
 
+/**
+ * 规范化外部访问地址（校验 http/https 协议并去除尾部斜杠）。
+ */
 export function normalizePublicBaseUrl(raw: string | undefined): string {
   const s = String(raw || '').trim();
   if (!s || s.includes('在此填入')) return '';
@@ -97,6 +112,9 @@ function normalizeBurstExtraConfigValue(raw: unknown): number | null {
   return Math.max(0, Math.floor(n));
 }
 
+/**
+ * 解析通知消息中使用的控制台访问基地址（优先环境变量 PUBLIC_URL，其次配置项，最后回落 localhost）。
+ */
 export function resolveDashboardBaseUrl(config: Pick<AppConfig, 'port' | 'publicBaseUrl'>): string {
   const envPublic = normalizePublicBaseUrl(process.env.PUBLIC_URL);
   if (envPublic) return envPublic;
@@ -105,6 +123,9 @@ export function resolveDashboardBaseUrl(config: Pick<AppConfig, 'port' | 'public
   return `http://localhost:${config.port || 3000}`;
 }
 
+/**
+ * 自动探测本机可用的 Chrome / Edge / Chromium 可执行文件路径。
+ */
 export function detectChromePath(): string {
   const envChrome = String(process.env.CHROME_EXECUTABLE_PATH || '').trim();
   if (envChrome && fs.existsSync(envChrome)) {
@@ -181,6 +202,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   headless: true,
 };
 
+/**
+ * 解析 Bark 输入：支持直接粘贴 22 位 Key、完整推送 URL 或整行 curl 命令。
+ */
 export function normalizeBarkInput(
   rawKeyOrUrl: string,
   defaultServer = 'https://api.day.app'
@@ -266,6 +290,9 @@ export function formatApproximateTimeWindow(
   };
 }
 
+/**
+ * 规范化 QQ 邮箱输入：填入纯 QQ 号时自动补全 @qq.com。
+ */
 export function normalizeQqMailAddress(raw: string | undefined): string {
   const cleaned = String(raw || '').trim();
   if (!cleaned || cleaned.includes('在此填入')) return '';
@@ -273,6 +300,9 @@ export function normalizeQqMailAddress(raw: string | undefined): string {
   return cleaned;
 }
 
+/**
+ * 清洗 QQ 邮箱 16 位 SMTP 授权码中的空白字符。
+ */
 export function normalizeQqMailAuthCode(raw: string | undefined): string {
   const cleaned = String(raw || '')
     .replace(/\s+/g, '')
@@ -281,6 +311,9 @@ export function normalizeQqMailAuthCode(raw: string | undefined): string {
   return cleaned;
 }
 
+/**
+ * 读取并校验 config/config.local.json，缺失时自动生成默认配置，并叠加环境变量覆盖。
+ */
 export function loadConfig(): AppConfig {
   loadDotEnvOnce();
   ensureAllDirectories();
@@ -374,6 +407,9 @@ export function loadConfig(): AppConfig {
   }
 }
 
+/**
+ * 合并并持久化保存部分或全部配置到 config/config.local.json，自动执行安全范围裁剪。
+ */
 export function saveConfig(partial: Partial<AppConfig>): AppConfig {
   const current = loadConfig();
   const next: AppConfig = {
@@ -425,12 +461,18 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
   return next;
 }
 
+/**
+ * 从小红书个人主页链接中提取目标用户 ID（/user/profile/<uid>）。
+ */
 export function extractUserIdFromProfileUrl(profileUrl: string): string | null {
   if (!profileUrl) return null;
   const match = profileUrl.match(/\/user\/profile\/([a-zA-Z0-9_-]+)/);
   return match ? match[1] : null;
 }
 
+/**
+ * 将小红书展示的互动数字文本（如「1.2万」「3.4w」「赞」）解析为原始文本与精确整数。
+ */
 export function parseXhsCount(val: unknown): { raw: string; num: number } {
   if (val === null || val === undefined) return { raw: '0', num: 0 };
   if (typeof val === 'number' && Number.isFinite(val)) {

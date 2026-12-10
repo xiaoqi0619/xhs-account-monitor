@@ -1,3 +1,11 @@
+/**
+ * @module shared/types
+ * 全项目共享的 TypeScript 核心类型定义：
+ * 涵盖系统配置（AppConfig）、采集快照、数据库存储行、变动对比与复盘分析结构、
+ * 调度器运行态、云端远程浏览器交互以及双端合并同步协议。
+ */
+
+/** 系统可持久化配置（对应 config/config.local.json） */
 export interface AppConfig {
   /** 要监控的目标小红书个人主页完整链接 */
   targetProfileUrl: string;
@@ -573,6 +581,10 @@ export interface MultiDayProfileAnalytics {
     activeCount: number;
     deletedCount: number;
     lastCommentAt: string;
+    /** 最近一次互动所属笔记 ID，用于点击直达本地备份详情 */
+    lastNoteId: string;
+    /** 最近一次互动评论 ID，用于打开详情后滚动高亮定位 */
+    lastCommentId: string;
   }>;
   ipFootprint: Array<{
     ipLocation: string;

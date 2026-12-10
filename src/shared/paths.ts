@@ -1,3 +1,8 @@
+/**
+ * @module shared/paths
+ * 统一定义项目根目录、配置文件路径以及 storage/ 下全部本地存储子目录，
+ * 提供目录自动初始化函数 ensureAllDirectories()。
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,12 +33,15 @@ export const DB_FILE_PATH = path.join(DATABASE_DIR, 'monitor.db');
 /** 3. 本地每日异动与删改/新评对比日志目录 */
 export const LOGS_DIR = path.join(STORAGE_ROOT, 'logs');
 
-/** 4. 次日0点汇总与时间对照报告目录 */
+/** 4. 每日汇总报告导出目录 */
 export const REPORTS_DIR = path.join(STORAGE_ROOT, 'reports');
 
-/** 5. 独立 Chrome 登录态目录 */
+/** 5. 独立 Chrome 持久化登录态目录 */
 export const BROWSER_PROFILE_DIR = path.join(STORAGE_ROOT, 'browser-profile');
 
+/**
+ * 确保配置目录与全部本地存储子目录均已创建，可安全重复调用。
+ */
 export function ensureAllDirectories(): void {
   const dirs = [
     CONFIG_DIR,

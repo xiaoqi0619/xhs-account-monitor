@@ -1,3 +1,13 @@
+/**
+ * @module web/ui
+ * 零前端构建依赖的单文件 Web 控制台视图生成器（renderDashboardHtml）：
+ * 输出 Linear 风格深/浅双色主题控制台页面，集成概览倒计时、变动记录、复盘分析、本地备份、
+ * 设置面板、每日汇总小日历抽屉、云端扫码与云端远程浏览器交互界面。
+ */
+
+/**
+ * 渲染完整 Web 控制台 HTML 文档（含内联 CSS 样式与原生前端脚本）。
+ */
 export function renderDashboardHtml(): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark">
@@ -1704,8 +1714,16 @@ export function renderDashboardHtml(): string {
       display: flex;
       flex-direction: column;
       gap: 5px;
+      transition: background 0.25s ease, box-shadow 0.25s ease;
     }
     .comment-item:last-child { border-bottom: none; }
+    .comment-item.is-highlight {
+      margin: 0 -8px;
+      padding: 10px 8px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px var(--accent-border);
+    }
     .comment-head {
       display: flex;
       align-items: center;
@@ -1738,6 +1756,7 @@ export function renderDashboardHtml(): string {
       gap: 12px;
     }
     .dialog-title { font-size: 14.5px; font-weight: 600; }
+    .dialog-head-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .dialog-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
     .cloud-dialog-box { width: min(480px, 100%); transition: width 0.16s ease; }
@@ -1833,6 +1852,11 @@ export function renderDashboardHtml(): string {
       gap: 8px;
       flex-wrap: wrap;
       min-width: 0;
+    }
+    .cb-hdr-btn {
+      height: 26px;
+      padding: 0 9px;
+      font-size: 12px;
     }
     .cb-banner {
       padding: 8px 12px;
@@ -2134,7 +2158,10 @@ export function renderDashboardHtml(): string {
         <div class="cloud-strip hidden" id="cloudOnlineStrip" role="status">
           <div class="cloud-strip-text">
             <span class="cloud-strip-dot"></span>
-            <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
+            <span id="cloudOnlineText">云端运行中 · 本地已待机</span>
+            <span class="info-tip" id="cloudOnlineTip" tabindex="0" aria-label="说明" data-tip="检测到云端服务器正在运行，已自动停止本地定时监控与倒计时，避免两端同时访问小红书触发风控">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+            </span>
           </div>
           <div class="cloud-strip-actions">
             <button type="button" class="btn hidden" id="cloudExportCookieBtn" style="height:26px;font-size:12px;" onclick="exportCookies()">导出 Cookie</button>
@@ -2221,7 +2248,7 @@ export function renderDashboardHtml(): string {
                 <span class="pill hidden" id="kpiDeletedNotesPill"></span>
               </div>
               <div class="kpi-val num" id="statNotes">0</div>
-              <div class="kpi-sub" id="statNotesSub">初始 0</div>
+              <div class="kpi-sub" id="statNotesSub">已有 0</div>
             </button>
 
             <button type="button" class="kpi-cell" onclick="openArchiveSub('notes')">
@@ -2336,7 +2363,7 @@ export function renderDashboardHtml(): string {
                       <th>作品</th>
                       <th style="width:84px;">状态</th>
                       <th style="width:78px;">点赞</th>
-                      <th style="width:78px;">周期评论</th>
+                      <th style="width:78px;">期内评论</th>
                       <th style="width:78px;">编辑次数</th>
                     </tr>
                   </thead>
@@ -2477,7 +2504,7 @@ export function renderDashboardHtml(): string {
             </div>
 
             <div>
-              <h2 class="settings-section-title">监控与汇总</h2>
+              <h2 class="settings-section-title">监控策略</h2>
               <div class="panel">
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_lightCheckMinMinutes">
@@ -2529,7 +2556,7 @@ export function renderDashboardHtml(): string {
                 </div>
                 <div class="settings-row">
                   <label class="settings-label" for="cfg_burstExtraRecentNotes">
-                    <span>高频额外检查最新篇数</span>
+                    <span>高频检查最新篇数</span>
                     <span class="info-tip" tabindex="0" data-tip="留空默认自动取现存总笔记数的一半（向上取整，如 15 篇取 8 篇），随总笔记数自动变化；手动填写则按指定篇数执行，且不能超过现存总笔记数">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
@@ -2625,7 +2652,7 @@ export function renderDashboardHtml(): string {
                 </div>
                 <div class="settings-row">
                   <span class="settings-label">
-                    <span>登录态同步</span>
+                    <span>账号登录</span>
                     <span class="info-tip" tabindex="0" data-tip="云服务器无桌面时可直接网页扫码，或在本地电脑扫码后导出 Cookie 粘贴到云端">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                     </span>
@@ -2637,7 +2664,7 @@ export function renderDashboardHtml(): string {
                   </div>
                 </div>
                 <div class="settings-row">
-                  <label class="settings-label" for="cfg_headless">浏览器显示</label>
+                  <label class="settings-label" for="cfg_headless">浏览器窗口</label>
                   <select id="cfg_headless" class="select">
                     <option value="true">后台隐藏运行</option>
                     <option value="false">显示浏览器窗口</option>
@@ -2789,7 +2816,12 @@ export function renderDashboardHtml(): string {
   <!-- Confirmation Dialog for High-Impact Changes -->
   <div id="confirmDialog" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" onclick="if(event.target===this)closeConfirm(false)">
     <div class="dialog-box">
-      <div class="dialog-title" id="confirmTitle">确认变更</div>
+      <div class="dialog-head-row">
+        <div class="dialog-title" id="confirmTitle">确认变更</div>
+        <span class="info-tip hidden" id="confirmInfoTip" tabindex="0" aria-label="详细说明" data-tip="">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        </span>
+      </div>
       <div class="dialog-desc" id="confirmDesc"></div>
       <div class="dialog-actions">
         <button type="button" class="btn" onclick="closeConfirm(false)">取消</button>
@@ -2802,7 +2834,12 @@ export function renderDashboardHtml(): string {
   <div id="cloudLoginModal" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cloudLoginTitle" onclick="if(event.target===this)closeCloudLoginModal()">
     <div id="cloudLoginDialogBox" class="dialog-box cloud-dialog-box">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-        <div class="dialog-title" id="cloudLoginTitle">小红书登录</div>
+        <div class="dialog-head-row">
+          <div class="dialog-title" id="cloudLoginTitle">小红书登录</div>
+          <span class="info-tip" tabindex="0" aria-label="登录说明" data-tip="建议使用小红书小白号扫码；如遇异地验证可切换「网页手动操作」点击页面并输入验证码；也可从本地导出 Cookie 粘贴导入">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+          </span>
+        </div>
         <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudLoginModal()" aria-label="关闭登录窗口">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -2815,10 +2852,10 @@ export function renderDashboardHtml(): string {
         <div id="qrCompactView" style="display:flex;flex-direction:column;gap:12px;">
           <div class="qr-stage">
             <img id="qrPreviewImg" class="hidden" src="" alt="小红书登录二维码" />
-            <div id="qrStatusText" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">点击下方按钮获取登录二维码</div>
+            <div id="qrStatusText" style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">点击「获取二维码」开始登录</div>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn" id="openFullLoginViewBtn" onclick="toggleFullLoginView(true)">完整页面交互</button>
+            <button type="button" class="btn" id="openFullLoginViewBtn" onclick="toggleFullLoginView(true)">网页手动操作</button>
             <div style="display:flex;gap:8px;">
               <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
               <button type="button" class="btn btn-primary" id="startQrBtn" onclick="startWebQrLogin()">获取二维码</button>
@@ -2827,19 +2864,19 @@ export function renderDashboardHtml(): string {
         </div>
         <div id="qrFullInteractiveView" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <span id="fullLoginStatusText" style="font-size:12px;color:var(--text-secondary);">直接点击页面进行操作，需输验证码时用下方输入框发送</span>
+            <span id="fullLoginStatusText" style="font-size:12px;color:var(--text-secondary);"></span>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn" onclick="sendRemoteRefresh()">刷新画面</button>
               <button type="button" class="btn" onclick="toggleFullLoginView(false)">返回扫码</button>
             </div>
           </div>
           <div class="remote-screen-wrap" id="remoteScreenWrap">
-            <img id="fullLoginPreviewImg" class="remote-screen-img hidden" src="" alt="完整登录页交互画面" draggable="false" ondragstart="return false;" onclick="handleRemoteScreenClick(event)" />
-            <div id="fullLoginLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在加载完整登录页面...</div>
+            <img id="fullLoginPreviewImg" class="remote-screen-img hidden" src="" alt="完整登录页画面" draggable="false" ondragstart="return false;" onclick="handleRemoteScreenClick(event)" />
+            <div id="fullLoginLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在加载页面...</div>
             <span id="remoteClickDot" class="remote-click-dot hidden"></span>
           </div>
           <div class="remote-kbd-bar">
-            <input id="remoteKeyboardInput" type="text" autocomplete="off" class="input mono" aria-label="远程键盘输入" placeholder="点击上方输入框后在此输入验证码或手机号，回车发送..." onkeydown="handleRemoteKbdKeydown(event)" />
+            <input id="remoteKeyboardInput" type="text" autocomplete="off" class="input mono" aria-label="远程键盘输入" placeholder="输入验证码或文字，回车发送" onkeydown="handleRemoteKbdKeydown(event)" />
             <button type="button" class="btn btn-primary" id="remoteSendTextBtn" onclick="sendRemoteTypedText()">发送</button>
             <button type="button" class="btn" onclick="sendRemoteKey('Backspace')">退格</button>
             <button type="button" class="btn" onclick="sendRemoteKey('Enter')">回车</button>
@@ -2847,10 +2884,10 @@ export function renderDashboardHtml(): string {
         </div>
       </div>
       <div id="cloudLoginCookiePane" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-        <textarea id="cookieImportInput" class="cookie-textarea" aria-label="Cookie 内容" placeholder="粘贴本系统导出的 Cookie JSON，或浏览器请求头 Cookie 字符串..."></textarea>
+        <textarea id="cookieImportInput" class="cookie-textarea" aria-label="Cookie 内容" placeholder="粘贴 Cookie 内容"></textarea>
         <div class="dialog-actions">
           <button type="button" class="btn" onclick="closeCloudLoginModal()">取消</button>
-          <button type="button" class="btn btn-primary" id="importCookieBtn" onclick="importCookies()">导入并验证</button>
+          <button type="button" class="btn btn-primary" id="importCookieBtn" onclick="importCookies()">导入</button>
         </div>
       </div>
     </div>
@@ -2862,8 +2899,16 @@ export function renderDashboardHtml(): string {
       <div class="cb-header">
         <div class="cb-header-left">
           <span class="dialog-title" id="cbTitle">云端浏览器</span>
+          <span class="info-tip" tabindex="0" aria-label="使用说明" data-tip="复用监控小号登录态浏览、评论与发帖；定时检查前 30 秒预警，检查期间自动切为仅观看，结束后弹窗选择回到首页或留在本页；本地选图仅内存转发不在云端留存，进入发帖页后自动解锁上传">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+          </span>
           <span class="pill" id="cbModePill">连接中</span>
           <span class="pill mono" id="cbCountdownPill">距下次监控 --:--</span>
+          <button type="button" class="btn cb-hdr-btn" id="cbFullScanBtn" onclick="runFullScan()">检查全部笔记</button>
+          <button type="button" class="btn btn-primary cb-hdr-btn" id="cbRunNowBtn" onclick="runNow()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            立即检查
+          </button>
         </div>
         <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudBrowserModal()" aria-label="关闭云端浏览器">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -2878,18 +2923,18 @@ export function renderDashboardHtml(): string {
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">发现首页</button>
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish')">去发帖</button>
         <input id="cbFileInput" type="file" class="hidden" accept="image/*,video/mp4,video/quicktime" multiple onchange="handleCbFileUpload(event)" />
-        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="请先点击「去发帖」进入发布页后再上传" onclick="triggerCbFilePicker()">上传图片发帖</button>
+        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="进入发帖页后可用" onclick="triggerCbFilePicker()">上传图片发帖</button>
       </div>
 
       <div class="remote-screen-wrap" id="cbScreenWrap" onwheel="handleCbScreenWheel(event)">
-        <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>实时围观巡检中 · 禁止操作</span>
+        <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>正在自动检查 · 暂不可操作</span>
         <img id="cbPreviewImg" class="remote-screen-img hidden" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" />
-        <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在启动云端浏览器（复用监控小号登录态）...</div>
+        <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在连接...</div>
         <span id="cbClickDot" class="remote-click-dot hidden"></span>
       </div>
 
       <div class="remote-kbd-bar">
-        <input id="cbKeyboardInput" type="text" autocomplete="off" class="input cb-ctl" aria-label="云端浏览器输入" placeholder="点击上方页面输入框后在此输入中文评论、标题或正文，回车发送..." onkeydown="handleCbKbdKeydown(event)" />
+        <input id="cbKeyboardInput" type="text" autocomplete="off" class="input cb-ctl" aria-label="云端浏览器输入" placeholder="输入文字，回车发送" onkeydown="handleCbKbdKeydown(event)" />
         <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
@@ -2900,8 +2945,13 @@ export function renderDashboardHtml(): string {
   <!-- Post-Patrol Destination Prompt Modal -->
   <div id="cbPostPatrolDialog" class="dialog-mask hidden" style="z-index:98;" role="dialog" aria-modal="true" aria-labelledby="cbPostPatrolTitle">
     <div class="dialog-box">
-      <div class="dialog-title" id="cbPostPatrolTitle">检查已完成</div>
-      <div class="dialog-desc" id="cbPostPatrolDesc">回到首页，或留在当前主页（回到页头）？</div>
+      <div class="dialog-head-row">
+        <div class="dialog-title" id="cbPostPatrolTitle">检查已完成</div>
+        <span class="info-tip" tabindex="0" aria-label="说明" data-tip="「回到首页」打开小红书发现首页；「留在本页」打开被监控账号主页并回到页头">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        </span>
+      </div>
+      <div class="dialog-desc" id="cbPostPatrolDesc">选择继续浏览的页面</div>
       <div class="dialog-actions">
         <button type="button" class="btn btn-ghost" onclick="closeCloudBrowserModal()">关闭</button>
         <button type="button" class="btn" id="cbGoHomeBtn" onclick="choosePostPatrolDestination('home')">回到首页</button>
@@ -2979,13 +3029,13 @@ export function renderDashboardHtml(): string {
     };
 
     const EVENT_LABELS = {
-      BASELINE_READY: ['初始备份', 'ok'],
+      BASELINE_READY: ['首次备份', 'ok'],
       NEW_NOTE: ['新发笔记', 'accent'],
       NOTE_UPDATED: ['修改笔记', 'warn'],
-      NOTE_SUSPECTED: ['疑似不见', 'warn'],
+      NOTE_SUSPECTED: ['疑似隐藏', 'warn'],
       NOTE_DELETED: ['删除笔记', 'danger'],
       NOTE_RESTORED: ['恢复显示', 'ok'],
-      NOTE_LIKE_CHANGED: ['赞藏变化', 'accent'],
+      NOTE_LIKE_CHANGED: ['赞藏变动', 'accent'],
       NEW_COMMENT: ['新增评论', 'accent'],
       COMMENT_DELETED: ['删除评论', 'danger'],
       AVATAR_CHANGED: ['更换头像', 'warn'],
@@ -3103,8 +3153,8 @@ export function renderDashboardHtml(): string {
         dot.className = 'runtime-dot ok';
         lbl.textContent = '云端服务器在线';
         exactEl.textContent = '本地已待机';
-        subEl.textContent = st.progressText || '检测到云端服务器在线运行，已停止本地一切自动化倒计时';
-        timerEl.textContent = '云端托管';
+        subEl.textContent = st.progressText || '云端正在运行，本地定时检查已暂停';
+        timerEl.textContent = '云端运行中';
         timerEl.className = 'countdown-timer mono muted';
         barEl.style.width = '0%';
         if (nextFullPill) nextFullPill.classList.add('hidden');
@@ -3142,7 +3192,7 @@ export function renderDashboardHtml(): string {
         NIGHT_PROFILE: '夜间主页监控',
         FULL_SCAN: '下次全部笔记',
         BURST_CHECK: '下次高频监控',
-        MIDNIGHT_RECONCILE: '次日时间核对'
+        MIDNIGHT_RECONCILE: '时间补全'
       };
       dot.className = 'runtime-dot ' + (mInfo[1] || 'ok');
       lbl.textContent = (st.nextRunKind && kindLabelMap[st.nextRunKind]) || (st.mode === 'BURST' ? '下次高频监控' : (st.mode === 'NIGHT' ? '夜间主页监控' : '下次监控'));
@@ -3150,7 +3200,7 @@ export function renderDashboardHtml(): string {
 
       if (nextFullPill) {
         if (st.nextRunKind === 'PROFILE_LIGHT' && st.nextFullScanAt) {
-          nextFullPill.textContent = '全量 ' + fmtClockHMS(st.nextFullScanAt).slice(0, 5);
+          nextFullPill.textContent = '全部 ' + fmtClockHMS(st.nextFullScanAt).slice(0, 5);
           nextFullPill.classList.remove('hidden');
         } else {
           nextFullPill.classList.add('hidden');
@@ -3219,10 +3269,20 @@ export function renderDashboardHtml(): string {
       }, 3400);
     }
 
-    function askConfirm(title, desc, okLabel) {
+    function askConfirm(title, desc, okLabel, tip) {
       document.getElementById('confirmTitle').textContent = title;
       document.getElementById('confirmDesc').textContent = desc;
       document.getElementById('confirmOkBtn').textContent = okLabel || '确认';
+      const tipEl = document.getElementById('confirmInfoTip');
+      if (tipEl) {
+        if (tip) {
+          tipEl.setAttribute('data-tip', tip);
+          tipEl.classList.remove('hidden');
+        } else {
+          tipEl.setAttribute('data-tip', '');
+          tipEl.classList.add('hidden');
+        }
+      }
       document.getElementById('confirmDialog').classList.remove('hidden');
       return new Promise(function(resolve) { pendingConfirmResolve = resolve; });
     }
@@ -3433,6 +3493,7 @@ export function renderDashboardHtml(): string {
         // Cloud Online Standby Box (Green = standby, Red = user clicked「恢复本地」, Amber = cloud PAUSED_AUTH)
         const cloudStrip = document.getElementById('cloudOnlineStrip');
         const cloudText = document.getElementById('cloudOnlineText');
+        const cloudTip = document.getElementById('cloudOnlineTip');
         const cloudRestoreBtn = document.getElementById('cloudRestoreLocalBtn');
         const cloudExportBtn = document.getElementById('cloudExportCookieBtn');
         if (cloudStrip) {
@@ -3448,8 +3509,16 @@ export function renderDashboardHtml(): string {
             }
             if (cloudText) {
               cloudText.textContent = isOverridden
-                ? '云端服务器在线运行中 · 已恢复本地监控（存在双端风控风险，点击「暂停」或关闭页面重开后自动恢复绿框待机）'
-                : '云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控';
+                ? '云端运行中 · 已临时恢复本地'
+                : '云端运行中 · 本地已待机';
+            }
+            if (cloudTip) {
+              cloudTip.setAttribute(
+                'data-tip',
+                isOverridden
+                  ? '两端同时自动检查存在异地风控与重复推送风险；点击「暂停」或关闭页面重开后会自动恢复绿色待机'
+                  : '检测到云端服务器正在运行，已自动停止本地定时监控与倒计时，避免两端同时访问小红书触发风控'
+              );
             }
             cloudStrip.classList.remove('hidden');
           } else if (!st.cloudOnline && st.cloudRemoteMode === 'PAUSED_AUTH' && !st.isHeadlessServer) {
@@ -3458,8 +3527,13 @@ export function renderDashboardHtml(): string {
             if (cloudRestoreBtn) cloudRestoreBtn.classList.add('hidden');
             if (cloudExportBtn) cloudExportBtn.classList.remove('hidden');
             if (cloudText) {
-              cloudText.textContent =
-                '云端服务器因风控或登录失效已挂起 · 本地已自动放行，可在此继续监控，或点右侧「导出 Cookie」给云端恢复';
+              cloudText.textContent = '云端登录失效 · 本地已自动接管';
+            }
+            if (cloudTip) {
+              cloudTip.setAttribute(
+                'data-tip',
+                '云端服务器因风控或登录过期已暂停，本地已自动继续监控；也可点击右侧「导出 Cookie」复制到云端恢复登录'
+              );
             }
             cloudStrip.classList.remove('hidden');
           } else {
@@ -3540,7 +3614,7 @@ export function renderDashboardHtml(): string {
           document.getElementById('ovInteraction').textContent = prof.interactionRaw || '0';
         } else {
           document.getElementById('wsAvatar').textContent = 'X';
-          document.getElementById('wsName').textContent = hasTarget ? '等待首次采集' : 'XHS Monitor';
+          document.getElementById('wsName').textContent = hasTarget ? '等待首次备份' : 'XHS Monitor';
           document.getElementById('wsSub').textContent = hasTarget ? mInfo[0] : '未配置目标';
         }
 
@@ -3574,7 +3648,7 @@ export function renderDashboardHtml(): string {
 
         // KPI Strip & Sidebar Badges
         document.getElementById('statNotes').textContent = String(stats.totalNotes || 0);
-        document.getElementById('statNotesSub').textContent = '初始 ' + (stats.baselineNotes || 0) + ' · 正常 ' + (stats.activeNotes || 0);
+        document.getElementById('statNotesSub').textContent = '已有 ' + (stats.baselineNotes || 0) + ' · 正常 ' + (stats.activeNotes || 0);
         const delNPill = document.getElementById('kpiDeletedNotesPill');
         if (stats.deletedNotes > 0) {
           delNPill.textContent = '已删 ' + stats.deletedNotes;
@@ -4276,22 +4350,25 @@ export function renderDashboardHtml(): string {
       const savedPill = document.getElementById('profileSavedMetaPill');
       if (savedPill) {
         if (a.computedAt) {
-          savedPill.textContent = '已存档 · ' + fmtTime(a.computedAt).slice(5);
+          savedPill.textContent = '更新于 ' + fmtTime(a.computedAt).slice(5);
           savedPill.classList.remove('hidden');
         } else {
           savedPill.classList.add('hidden');
         }
       }
 
-      // 互动常客榜
+      // 互动常客榜（已排除被监控人本人；点击跳转至本地备份中该评论者最近一次留言）
       const comms = a.topCommenters || [];
       document.getElementById('profileCommentersCount').textContent = String(comms.length);
       const commTbody = document.getElementById('profileTopCommentersTbody');
       if (comms.length === 0) {
-        commTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:26px;">周期内暂无评论互动记录</td></tr>';
+        commTbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:26px;">期内暂无互动评论记录</td></tr>';
       } else {
         commTbody.innerHTML = comms.map(function(u) {
-          return '<tr>' +
+          const clickAttr = u.lastNoteId
+            ? ' style="cursor:pointer;" title="点击查看最近一条留言" onclick="openCommenterLatestInArchive(\\'' + esc(u.lastNoteId) + '\\', \\'' + esc(u.lastCommentId || '') + '\\')"'
+            : '';
+          return '<tr' + clickAttr + '>' +
             '<td><div style="font-weight:500;">' + esc(u.nickname) + '</div>' +
             (u.userRedId ? '<div class="mono" style="font-size:11px;color:var(--text-muted);">ID ' + esc(u.userRedId) + '</div>' : '') + '</td>' +
             '<td style="color:var(--text-secondary);">' + esc(u.ipLocation || '-') + '</td>' +
@@ -4312,9 +4389,9 @@ export function renderDashboardHtml(): string {
           }).join('');
 
       document.getElementById('profileHabitsGrid').innerHTML =
-        '<div class="habit-item"><span style="color:var(--text-secondary);">有动静 / 监控天数</span><strong class="mono">' + (a.activeDays || 0) + ' / ' + (a.daysMonitored || 0) + '</strong></div>' +
-        '<div class="habit-item"><span style="color:var(--text-secondary);">周期粉丝净变</span><strong class="mono">' + esc(fmtSigned(acc.fansNet)) + '</strong></div>' +
-        '<div class="habit-item"><span style="color:var(--text-secondary);">周期总赞藏净变</span><strong class="mono">' + esc(fmtSigned(acc.interactionNet)) + '</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">活跃 / 监控天数</span><strong class="mono">' + (a.activeDays || 0) + ' / ' + (a.daysMonitored || 0) + '</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">粉丝变化</span><strong class="mono">' + esc(fmtSigned(acc.fansNet)) + '</strong></div>' +
+        '<div class="habit-item"><span style="color:var(--text-secondary);">获赞收藏变化</span><strong class="mono">' + esc(fmtSigned(acc.interactionNet)) + '</strong></div>' +
         '<div class="habit-item"><span style="color:var(--text-secondary);">新发 / 改文 / 删帖</span><strong class="mono">' + (hab.newNotes || 0) + ' / ' + (hab.editedNotes || 0) + ' / ' + (hab.deletedNotes || 0) + '</strong></div>' +
         '<div class="habit-item"><span style="color:var(--text-secondary);">IP 属地变更</span><strong class="mono">' + (hab.ipChanges || 0) + ' 次</strong></div>' +
         '<div class="habit-item"><span style="color:var(--text-secondary);">更换头像</span><strong class="mono">' + (hab.avatarChanges || 0) + ' 次</strong></div>' +
@@ -4399,7 +4476,13 @@ export function renderDashboardHtml(): string {
       }).join('');
     }
 
-    async function openNoteDetail(noteId) {
+    async function openCommenterLatestInArchive(noteId, commentId) {
+      if (!noteId) return;
+      openArchiveSub('notes');
+      await openNoteDetail(noteId, commentId);
+    }
+
+    async function openNoteDetail(noteId, focusCommentId) {
       const res = await fetch('/api/notes/' + encodeURIComponent(noteId)).then(function(r) { return r.json(); });
       if (!res.ok) return showToast(res.error || '未找到存档', 'danger');
       const n = res.note;
@@ -4432,7 +4515,8 @@ export function renderDashboardHtml(): string {
                   return '<img class="thumb-img" style="width:52px;height:52px;" src="' + esc(p) + '" alt="评论配图" onclick="openLightboxGroup(\\'' + cPhotoKey + '\\',' + idx + ')" />';
                 }).join('') + '</div>'
               : '';
-            return '<div class="comment-item">' +
+            const isTargetComment = Boolean(focusCommentId && c.commentId === focusCommentId);
+            return '<div class="comment-item' + (isTargetComment ? ' is-highlight' : '') + '" data-comment-id="' + esc(c.commentId) + '">' +
               '<div class="comment-head">' +
                 '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
                   '<strong style="font-size:12.5px;">' + esc(authorLabel) + '</strong>' +
@@ -4459,7 +4543,7 @@ export function renderDashboardHtml(): string {
               return '<div class="comment-item">' +
                 '<div class="comment-head">' +
                   '<span class="pill warn"><span class="pill-dot"></span>编辑于 ' + esc(editAtLabel) + '</span>' +
-                  '<span class="mono" style="font-size:11px;color:var(--text-muted);">捕获 ' + esc(fmtTime(rev.changedAt)) + '</span>' +
+                  '<span class="mono" style="font-size:11px;color:var(--text-muted);">记录于 ' + esc(fmtTime(rev.changedAt)) + '</span>' +
                 '</div>' +
                 (textChanged
                   ? '<div class="diff-grid">' +
@@ -4492,6 +4576,19 @@ export function renderDashboardHtml(): string {
         '</div>';
 
       document.getElementById('noteDrawer').classList.remove('hidden');
+      if (focusCommentId) {
+        setTimeout(function() {
+          const items = document.querySelectorAll('#drawerBody .comment-item[data-comment-id]');
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].getAttribute('data-comment-id') === focusCommentId) {
+              items[i].scrollIntoView({ behavior: 'smooth', block: 'center' });
+              const targetEl = items[i];
+              setTimeout(function() { targetEl.classList.remove('is-highlight'); }, 3000);
+              break;
+            }
+          }
+        }, 80);
+      }
     }
 
     function closeDrawer() {
@@ -4566,9 +4663,10 @@ export function renderDashboardHtml(): string {
       const isCloudOnline = Boolean(currentState && currentState.status && currentState.status.cloudOnline);
       if (isCloudOnline) {
         const confirmed = await askConfirm(
-          '云端服务器正在运行',
-          '检测到云端服务器当前在线运行。若在本地手动执行立即检查，会导致两端同时访问小红书，容易触发异地风控或登录态失效。确定仍要在本地检查吗？',
-          '仍然检查'
+          '云端正在运行',
+          '仍要在本地执行立即检查吗？',
+          '仍然检查',
+          '云端当前在线运行，本地同时检查可能导致两端同时访问小红书，存在异地风控或登录失效风险'
         );
         if (!confirmed) return;
       }
@@ -4579,9 +4677,10 @@ export function renderDashboardHtml(): string {
       }).then(function(r) { return r.json(); });
       if (res && res.requiresConfirm) {
         const confirmed2 = await askConfirm(
-          '云端服务器正在运行',
-          res.message || '检测到云端服务器正在运行，两端同时运行容易触发风控。确定仍要在本地执行检查吗？',
-          '仍然检查'
+          '云端正在运行',
+          '仍要在本地执行立即检查吗？',
+          '仍然检查',
+          res.message || '云端当前在线运行，两端同时访问小红书容易触发异地风控或登录失效'
         );
         if (!confirmed2) return;
         const forced = await fetch('/api/actions/run-now', {
@@ -4591,19 +4690,22 @@ export function renderDashboardHtml(): string {
         }).then(function(r) { return r.json(); });
         showToast(forced.message || '已开始检查主页动态', forced.ok === false ? 'warn' : 'ok');
         setTimeout(loadOverview, 500);
+        if (cbOpen) setTimeout(pollCloudBrowserStatus, 350);
         return;
       }
       showToast(res.message || '已开始检查主页动态', res.ok === false ? 'warn' : 'ok');
       setTimeout(loadOverview, 500);
+      if (cbOpen) setTimeout(pollCloudBrowserStatus, 350);
     }
 
     async function runFullScan() {
       const isCloudOnline = Boolean(currentState && currentState.status && currentState.status.cloudOnline);
       if (isCloudOnline) {
         const confirmed = await askConfirm(
-          '云端服务器正在运行',
-          '检测到云端服务器当前在线运行。若在本地手动执行「检查全部笔记」，会导致两端同时访问小红书，容易触发风控或登录态失效。确定仍要在本地运行吗？',
-          '仍然检查'
+          '云端正在运行',
+          '仍要在本地检查全部笔记吗？',
+          '仍然检查',
+          '云端当前在线运行，本地同时检查全部笔记会导致两端同时访问小红书，容易触发异地风控或登录失效'
         );
         if (!confirmed) return;
       }
@@ -4614,9 +4716,10 @@ export function renderDashboardHtml(): string {
       }).then(function(r) { return r.json(); });
       if (res && res.requiresConfirm) {
         const confirmed2 = await askConfirm(
-          '云端服务器正在运行',
-          res.message || '检测到云端服务器正在运行，两端同时运行容易触发风控。确定仍要在本地检查全部笔记吗？',
-          '仍然检查'
+          '云端正在运行',
+          '仍要在本地检查全部笔记吗？',
+          '仍然检查',
+          res.message || '云端当前在线运行，两端同时访问小红书容易触发异地风控或登录失效'
         );
         if (!confirmed2) return;
         const forced = await fetch('/api/actions/run-now', {
@@ -4626,17 +4729,20 @@ export function renderDashboardHtml(): string {
         }).then(function(r) { return r.json(); });
         showToast(forced.message || '已开始检查全部笔记', forced.ok === false ? 'warn' : 'ok');
         setTimeout(loadOverview, 500);
+        if (cbOpen) setTimeout(pollCloudBrowserStatus, 350);
         return;
       }
       showToast(res.message || '已开始检查全部笔记', res.ok === false ? 'warn' : 'ok');
       setTimeout(loadOverview, 500);
+      if (cbOpen) setTimeout(pollCloudBrowserStatus, 350);
     }
 
     async function restoreLocalFromCloudStandby() {
       const confirmed = await askConfirm(
-        '云端服务器正在运行',
-        '云端当前已在线监控，恢复本地定时监控会导致两端同时自动巡检，容易触发风控与重复推送。恢复后顶部提示条将变为红色警示，点击「暂停」或关闭页面重新打开后会自动恢复绿色待机。确定仍要恢复本地吗？',
-        '仍然恢复'
+        '云端正在运行',
+        '确定临时恢复本地定时监控吗？',
+        '仍然恢复',
+        '恢复后两端同时自动检查存在异地风控与重复推送风险；顶部状态条将变为红色提醒，点击「暂停」或关闭页面重开后会自动恢复绿色待机'
       );
       if (!confirmed) return;
       try { sessionStorage.setItem(CLOUD_OVERRIDE_SESSION_KEY, '1'); } catch (e) {}
@@ -4645,7 +4751,7 @@ export function renderDashboardHtml(): string {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ overrideCloudStandby: true })
       });
-      showToast('已恢复本地监控（点击「暂停」或关闭页面重开后恢复绿框待机）', 'warn');
+      showToast('已临时恢复本地监控', 'warn');
       loadOverview();
     }
 
@@ -4815,7 +4921,7 @@ export function renderDashboardHtml(): string {
 
       if (cdPill) {
         if (st.isRunningNow || (cbState && cbState.mode === 'SPECTATE_PATROL')) {
-          cdPill.textContent = '监控巡检中';
+          cdPill.textContent = '检查中';
           cdPill.className = 'pill accent mono';
         } else if (remainMs !== null && remainMs <= 0) {
           cdPill.textContent = '距下次监控 00:00';
@@ -4824,26 +4930,31 @@ export function renderDashboardHtml(): string {
           cdPill.textContent = '距下次监控 ' + fmtCountdown(remainMs);
           cdPill.className = isWarn30s ? 'pill warn mono' : 'pill mono';
         } else {
-          cdPill.textContent = st.mode && st.mode.startsWith('PAUSED') ? '定时监控已暂停' : '空闲中';
+          cdPill.textContent = st.mode && st.mode.startsWith('PAUSED') ? '已暂停' : '空闲中';
           cdPill.className = 'pill mono';
         }
       }
 
+      const cbFullBtn = document.getElementById('cbFullScanBtn');
+      const cbRunBtn = document.getElementById('cbRunNowBtn');
+      if (cbFullBtn) cbFullBtn.disabled = Boolean(isDueOrRunning);
+      if (cbRunBtn) cbRunBtn.disabled = Boolean(isDueOrRunning);
+
       if (modePill) {
         if (isDueOrRunning) {
-          modePill.textContent = '只读围观中';
+          modePill.textContent = '观看检查中';
           modePill.className = 'pill accent';
         } else if (cbState && cbState.mode === 'POST_PATROL_CHOICE') {
-          modePill.textContent = '巡检完成';
+          modePill.textContent = '检查完成';
           modePill.className = 'pill ok';
         } else if (cbState && cbState.mode === 'STARTING') {
-          modePill.textContent = '加载页面中';
+          modePill.textContent = '加载中';
           modePill.className = 'pill accent';
         } else if (cbState && cbState.mode === 'ERROR') {
           modePill.textContent = '暂不可用';
           modePill.className = 'pill danger';
         } else if (isWarn30s) {
-          modePill.textContent = '即将锁定';
+          modePill.textContent = '即将检查';
           modePill.className = 'pill warn';
         } else if (cbState && cbState.mode === 'INTERACTIVE') {
           modePill.textContent = '可操作';
@@ -4857,17 +4968,17 @@ export function renderDashboardHtml(): string {
       if (banner) {
         if (isDueOrRunning) {
           const prog = st.progressText ? ' · ' + st.progressText : '';
-          banner.textContent = '监控巡检进行中（只读围观，结束后弹出页面选择）' + prog;
+          banner.textContent = '正在自动检查' + prog;
           banner.className = 'cb-banner is-spectate';
         } else if (cbState && cbState.mode === 'POST_PATROL_CHOICE') {
-          banner.textContent = '本轮笔记检查已完成，请在弹窗中选择回到小红书首页或留在被监控小红书主页';
+          banner.textContent = '检查已完成，请在弹窗中选择去向';
           banner.className = 'cb-banner is-spectate';
         } else if (cbState && cbState.mode === 'STARTING' && cbFrameBlobUrl) {
-          banner.textContent = cbState.message || '正在打开目标页面，请稍候...';
+          banner.textContent = cbState.message || '正在打开页面...';
           banner.className = 'cb-banner is-spectate';
         } else if (isWarn30s) {
           const secLeft = Math.max(1, Math.ceil(remainMs / 1000));
-          banner.textContent = secLeft + ' 秒后将自动开始定时监控，即将锁定操作，请尽快发送未提交内容';
+          banner.textContent = secLeft + ' 秒后开始自动检查，即将暂停操作';
           banner.className = 'cb-banner is-warn';
         } else if (cbState && cbState.mode === 'ERROR') {
           banner.textContent = cbState.message || '启动云端浏览器失败';
@@ -4891,8 +5002,8 @@ export function renderDashboardHtml(): string {
           const profName = currentState && currentState.profile && currentState.profile.nickname;
           if (descEl) {
             descEl.textContent = profName
-              ? '回到小红书首页，或留在「' + profName + '」主页（回到页头）？'
-              : '回到小红书首页，或留在当前主页（回到页头）？';
+              ? '选择回到首页或留在「' + profName + '」主页'
+              : '选择继续浏览的页面';
           }
           postPatrolDlg.classList.remove('hidden');
         } else {
@@ -4917,9 +5028,7 @@ export function renderDashboardHtml(): string {
         const readyForUpload = Boolean(canInteract && cbState && cbState.canUploadPost);
         uploadBtn.disabled = !readyForUpload;
         uploadBtn.classList.toggle('btn-primary', readyForUpload);
-        uploadBtn.title = readyForUpload
-          ? '从本机选图上传到发帖页（仅内存转发，不在云服务器留存）'
-          : (isDueOrRunning ? '监控巡检进行中，暂不可上传' : '请先点击「去发帖」进入发布页后再上传');
+        uploadBtn.title = readyForUpload ? '选择本地图片上传' : '进入发帖页后可用';
       }
     }
 
@@ -4970,7 +5079,7 @@ export function renderDashboardHtml(): string {
           void loadCloudBrowserFrame(cbState.frameSeq);
         }
       } else if (loading && !cbFrameBlobUrl) {
-        loading.textContent = (cbState && cbState.message) || '正在启动云端浏览器（复用监控小号登录态）...';
+        loading.textContent = (cbState && cbState.message) || '正在连接...';
         loading.classList.remove('hidden');
         if (img) img.classList.add('hidden');
       }
@@ -5052,7 +5161,7 @@ export function renderDashboardHtml(): string {
         mode: 'STARTING',
         interactiveAllowed: false,
         currentUrl: 'https://www.xiaohongshu.com/explore',
-        message: '正在启动云端浏览器（复用监控小号登录态）...',
+        message: '正在连接...',
         frameSeq: 0,
         viewportWidth: 1366,
         viewportHeight: 880,
@@ -5598,7 +5707,7 @@ export function renderDashboardHtml(): string {
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.textContent = '导入并验证';
+          btn.textContent = '导入';
         }
       }
     }
@@ -5777,9 +5886,10 @@ export function renderDashboardHtml(): string {
       };
       if (prevUrl && nextUrl && extractUid(prevUrl) && extractUid(nextUrl) && extractUid(prevUrl) !== extractUid(nextUrl)) {
         const confirmed = await askConfirm(
-          '切换监控目标账号？',
-          '切换后会保留原账号本地备份，并立即对新目标重新备份全部笔记、图片与评论。',
-          '确认切换'
+          '切换监控目标',
+          '确定切换监控目标账号吗？',
+          '确认切换',
+          '切换后会完整保留原账号的本地备份，并立即对新目标重新备份全部笔记、图片与评论'
         );
         if (!confirmed) return;
       }

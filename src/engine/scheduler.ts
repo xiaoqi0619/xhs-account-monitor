@@ -1,3 +1,9 @@
+/**
+ * @module engine/scheduler
+ * 分层监控调度中心（MonitorScheduler）：
+ * 统一编排常态主页检查、定期全量笔记检查、变动触发高频监控、夜间（00:00–07:00）每小时低频巡检、
+ * 本地检测云端在线自动待机防双端风控，以及云端远程浏览器的到点锁权与检查结束后弹窗衔接。
+ */
 import { XhsCollector } from '../collector/xhs-collector.ts';
 import { NotificationHub } from '../notify/index.ts';
 import type {
@@ -49,6 +55,7 @@ export function shouldSuppressMonitorPushInNightMode(
   );
 }
 
+/** 分层监控调度器：维护运行状态机、倒计时看门狗、云端探活与浏览器锁协调 */
 export class MonitorScheduler {
   private config: AppConfig;
   private db: MonitorDatabase;
@@ -656,7 +663,7 @@ export class MonitorScheduler {
       return {
         ok: false,
         lockedForPatrol: true,
-        message: '定时监控已到点或正在巡检，已锁定操作（可实时只读围观，结束后自动恢复）',
+        message: '定时监控已开始检查，暂不可操作，检查结束后将弹窗提示',
         state,
       };
     }
@@ -673,7 +680,7 @@ export class MonitorScheduler {
       return {
         ok: false,
         lockedForPatrol: true,
-        message: '定时监控已到点或正在巡检，暂不可上传文件，请待本轮巡检完成后再试',
+        message: '定时监控正在检查中，请待本轮结束后再上传',
         state,
       };
     }
@@ -811,7 +818,7 @@ export class MonitorScheduler {
     message: string;
   }> {
     if (this.isRunningNow) {
-      return { ok: false, message: '当前已有巡视任务正在执行中' };
+      return { ok: false, message: '正在检查中，请稍候' };
     }
     if (!this.config.targetProfileUrl) {
       return { ok: false, message: '请先在设置中填写目标小红书主页链接' };
@@ -971,7 +978,7 @@ export class MonitorScheduler {
         this.clearPatrolTimerAndCountdown();
         this.mode = 'PAUSED_AUTH';
         this.lastError = collectRes.reason || '需要扫码登录或完成人工安全验证';
-        this.progressText = `已挂起：${this.lastError}`;
+        this.progressText = `已暂停（需重新登录）：${this.lastError}`;
 
         this.db.recordPatrolRun({
           userId: targetUid || '',
@@ -987,7 +994,7 @@ export class MonitorScheduler {
         const alertEv = this.db.insertEvent({
           userId: targetUid || '',
           eventType: 'SYSTEM_ALERT',
-          title: '【监控需登录/验证确认】小红书监控已自动挂起',
+          title: '【需重新登录】小红书监控已自动暂停',
           body: this.lastError,
           level: 'critical',
           shouldPush: true,
@@ -1021,7 +1028,7 @@ export class MonitorScheduler {
           return { ok: false, message: this.lastError };
         }
         this.mode = this.previousModeBeforeRun;
-        this.progressText = `本轮异常（将在下一周期自动重试）：${this.lastError}`;
+        this.progressText = `本轮检查出错，下轮将自动重试：${this.lastError}`;
         const retryDelayMs =
           collectMode === 'BASELINE'
             ? this.lastError.includes('占用')
