@@ -660,8 +660,13 @@ async function runSelfTest(): Promise<void> {
     assert.ok(htmlBody.includes('value="GENDER_CHANGED"'), 'Web 控制台筛选器应支持筛选 GENDER_CHANGED');
     assert.ok(htmlBody.includes('value="BIO_CHANGED"'), 'Web 控制台筛选器应支持筛选 BIO_CHANGED');
     assert.ok(
-      htmlBody.includes('/api/cloud-browser/frame?seq=') && htmlBody.includes('syncServerClockOffset'),
-      '云端浏览器应使用二进制 JPEG 帧接口与防抖动时钟校准'
+      htmlBody.includes('/api/cloud-browser/frame?seq=') &&
+        htmlBody.includes('syncServerClockOffset') &&
+        htmlBody.includes('loadCloudBrowserFrame') &&
+        htmlBody.includes('cbPostPatrolDialog') &&
+        htmlBody.includes("choosePostPatrolDestination('home')") &&
+        htmlBody.includes("choosePostPatrolDestination('monitored')"),
+      '云端浏览器应使用二进制 Blob 安全帧加载、防抖动时钟校准与巡检后去向选择弹窗'
     );
     const scriptMatch = htmlBody.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch && scriptMatch[1], 'Web 控制台应包含内联前端脚本');
@@ -2447,7 +2452,29 @@ async function runSelfTest(): Promise<void> {
     assert.equal(cbCloseJson.ok, true);
     assert.equal(cbCloseJson.state.mode, 'CLOSED');
 
-    console.log('✓ [通过] 14. 云端远程浏览器（安全网址过滤、状态/输入/多图上传校验与巡检到点锁定）');
+    // 14.2 巡检围观结束后的状态机验证：无帧缓存绝不返回非零 frameSeq，并正确切入 POST_PATROL_CHOICE 弹窗态
+    const testCollector14 = new XhsCollector(testConfig);
+    const spectateRes = await testCollector14.openCloudBrowser(undefined, { isPatrolRunning: true });
+    assert.equal(spectateRes.ok, true);
+    assert.equal(spectateRes.state.mode, 'SPECTATE_PATROL');
+    assert.equal(spectateRes.state.frameSeq, 0, '巡检尚无真实截图缓存时 frameSeq 必须为 0，避免前端请求 204 裂图');
+    testCollector14.restoreCloudBrowserAfterPatrolIfNeeded();
+    const postChoiceState = await testCollector14.getCloudBrowserState({ isPatrolRunning: false });
+    assert.equal(
+      postChoiceState.mode,
+      'POST_PATROL_CHOICE',
+      '巡检结束后仍保持窗口打开时应进入 POST_PATROL_CHOICE 弹窗询问回到首页或留在本页'
+    );
+    assert.equal(
+      postChoiceState.currentUrl,
+      testConfig.targetProfileUrl,
+      'POST_PATROL_CHOICE 状态的当前目标页应指向被监控小红书主页'
+    );
+    assert.equal(postChoiceState.frameSeq, 0, '无帧缓存时 POST_PATROL_CHOICE 的 frameSeq 必须为 0');
+    const closedAfterChoice = await testCollector14.closeCloudBrowser();
+    assert.equal(closedAfterChoice.mode, 'CLOSED');
+
+    console.log('✓ [通过] 14. 云端远程浏览器（安全网址过滤、状态/输入/多图上传校验、防裂图与巡检后去向选择）');
 
     console.log('==============================================================');
     console.log('  全部 14 大核心测试场景 100% 通过！');

@@ -630,7 +630,15 @@ export class XhsCollector {
     return this.cloudBrowserFrameBuf || this.livePatrolFrameBuf;
   }
 
-  private async captureCloudBrowserFrame(page: Page, quality = 52): Promise<void> {
+  private getEffectiveFrameSeq(preferredSeq: number): number {
+    return this.getLatestCloudBrowserFrameBuffer() ? preferredSeq : 0;
+  }
+
+  private async captureCloudBrowserFrame(
+    page: Page,
+    quality = 52,
+    forceSeqBump = false
+  ): Promise<void> {
     if (this.cloudBrowserShotInFlight) return;
     this.cloudBrowserShotInFlight = true;
     try {
@@ -644,6 +652,7 @@ export class XhsCollector {
       }
       this.cloudBrowserLastShotAt = Date.now();
       const frameChanged =
+        forceSeqBump ||
         !this.cloudBrowserFrameBuf ||
         this.cloudBrowserState.frameSeq === 0 ||
         !buf.equals(this.cloudBrowserFrameBuf);
@@ -714,13 +723,15 @@ export class XhsCollector {
       Boolean(this.cloudBrowserOpenPromise);
     if (wasOpen) {
       this.cloudBrowserResumeAfterPatrol = true;
-      this.cloudBrowserFrameBuf = null;
       this.cloudBrowserState = {
         ...this.cloudBrowserState,
         active: true,
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
-        message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
+        frameSeq: this.getEffectiveFrameSeq(
+          Math.max(this.cloudBrowserState.frameSeq, this.livePatrolFrameSeq)
+        ),
+        message: '监控巡检进行中（只读围观，结束后弹出页面选择）',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -732,17 +743,30 @@ export class XhsCollector {
   }
 
   /**
-   * 监控巡检结束后调用：若用户仍保持云端浏览器窗口打开，自动重新拉起交互浏览器恢复操作
+   * 监控巡检结束后调用：若用户仍保持云端浏览器窗口打开，进入选择态弹窗询问「回到首页」还是「留在被监控小红书主页」
    */
   restoreCloudBrowserAfterPatrolIfNeeded(): void {
-    const shouldResume =
+    const shouldPrompt =
       this.cloudBrowserResumeAfterPatrol &&
       this.cloudBrowserOpenRequested &&
       this.lastCloudBrowserPollAt > 0 &&
       Date.now() - this.lastCloudBrowserPollAt < 25_000;
     this.cloudBrowserResumeAfterPatrol = false;
-    if (shouldResume) {
-      void this.openCloudBrowser(this.cloudBrowserLastUrl);
+    if (shouldPrompt) {
+      const seq = this.getEffectiveFrameSeq(
+        Math.max(this.cloudBrowserState.frameSeq, this.livePatrolFrameSeq)
+      );
+      this.cloudBrowserState = {
+        ...this.cloudBrowserState,
+        active: true,
+        mode: 'POST_PATROL_CHOICE',
+        interactiveAllowed: false,
+        currentUrl: this.config.targetProfileUrl || this.cloudBrowserLastUrl,
+        frameSeq: seq,
+        message: '本轮笔记检查已完成，请选择回到小红书首页或留在当前被监控小红书主页',
+        canUploadPost: false,
+        updatedAt: nowIso(),
+      };
     }
   }
 
@@ -767,8 +791,10 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
-        message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
+        frameSeq: this.getEffectiveFrameSeq(
+          this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq
+        ),
+        message: '监控巡检进行中（只读围观，结束后弹出页面选择）',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -827,7 +853,8 @@ export class XhsCollector {
       mode: 'STARTING',
       interactiveAllowed: false,
       currentUrl: targetUrl,
-      message: '正在启动云端浏览器（复用监控小号登录态）...',
+      frameSeq: this.getEffectiveFrameSeq(this.cloudBrowserState.frameSeq),
+      message: '正在打开目标页面，请稍候...',
       canUploadPost: false,
       updatedAt: nowIso(),
     };
@@ -887,7 +914,7 @@ export class XhsCollector {
           message: '云端浏览器已就绪，可正常点击、滚轮浏览、评论或进入创作者中心发帖',
           updatedAt: nowIso(),
         };
-        await this.captureCloudBrowserFrame(page);
+        await this.captureCloudBrowserFrame(page, 52, true);
       } catch (err) {
         await this.releaseInteractiveCloudBrowserContext();
         if (!this.cloudBrowserYieldRequested && this.cloudBrowserOpenRequested) {
@@ -932,10 +959,12 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
+        frameSeq: this.getEffectiveFrameSeq(
+          this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq
+        ),
         message: opts?.patrolProgressText
           ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
-          : '监控巡检进行中（只读围观，结束后自动恢复操作）',
+          : '监控巡检进行中（只读围观，结束后弹出页面选择）',
         canUploadPost: false,
         updatedAt: nowIso(),
       };
@@ -950,16 +979,18 @@ export class XhsCollector {
       await this.captureCloudBrowserFrame(this.cloudBrowserPage);
     }
 
+    const effectiveSeq = this.getEffectiveFrameSeq(this.cloudBrowserState.frameSeq);
     if (opts?.lockForDuePatrol && this.cloudBrowserState.mode === 'INTERACTIVE') {
       return {
         ...this.cloudBrowserState,
+        frameSeq: effectiveSeq,
         interactiveAllowed: false,
         message: '定时监控已到点，正在锁定操作并准备开始巡检...',
         updatedAt: nowIso(),
       };
     }
 
-    return { ...this.cloudBrowserState };
+    return { ...this.cloudBrowserState, frameSeq: effectiveSeq };
   }
 
   /**
@@ -2458,6 +2489,14 @@ export class XhsCollector {
       };
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
+      if (this.cloudBrowserResumeAfterPatrol && this.cloudBrowserOpenRequested && this.livePatrolFrameBuf) {
+        // 巡检结束保留最后一帧画面，避免弹出页面选择或跳转期间黑屏/裂图
+        this.cloudBrowserFrameBuf = this.livePatrolFrameBuf;
+        this.cloudBrowserState = {
+          ...this.cloudBrowserState,
+          frameSeq: Math.max(this.cloudBrowserState.frameSeq, this.livePatrolFrameSeq),
+        };
+      }
       this.activeCollectPage = null;
       this.livePatrolFrameBuf = null;
       this.livePatrolFrameUrl = '';

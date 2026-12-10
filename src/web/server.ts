@@ -516,8 +516,8 @@ export function createWebApp(
 
   // 5.5 云端远程浏览器（复用监控小号登录态 + 倒计时锁 + 实时只读围观巡检 + 本地选图上传发帖）
   app.post('/api/cloud-browser/open', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { url?: string };
-    const res = await scheduler.openCloudBrowser(body.url);
+    const body = (await c.req.json().catch(() => ({}))) as { url?: string; target?: string };
+    const res = await scheduler.openCloudBrowser(body.url, body.target);
     return c.json({ ...res, status: scheduler.getStatus() });
   });
 

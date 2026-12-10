@@ -2883,7 +2883,7 @@ export function renderDashboardHtml(): string {
 
       <div class="remote-screen-wrap" id="cbScreenWrap" onwheel="handleCbScreenWheel(event)">
         <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>实时围观巡检中 · 禁止操作</span>
-        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" />
+        <img id="cbPreviewImg" class="remote-screen-img hidden" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" />
         <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在启动云端浏览器（复用监控小号登录态）...</div>
         <span id="cbClickDot" class="remote-click-dot hidden"></span>
       </div>
@@ -2893,6 +2893,19 @@ export function renderDashboardHtml(): string {
         <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Post-Patrol Destination Prompt Modal -->
+  <div id="cbPostPatrolDialog" class="dialog-mask hidden" style="z-index:98;" role="dialog" aria-modal="true" aria-labelledby="cbPostPatrolTitle">
+    <div class="dialog-box">
+      <div class="dialog-title" id="cbPostPatrolTitle">本轮笔记检查已完成</div>
+      <div class="dialog-desc" id="cbPostPatrolDesc">监控巡检已结束，接下来你想回到小红书首页，还是留在当前被监控的小红书主页继续浏览？</div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeCloudBrowserModal()">关闭浏览器</button>
+        <button type="button" class="btn" id="cbGoHomeBtn" onclick="choosePostPatrolDestination('home')">回到首页</button>
+        <button type="button" class="btn btn-primary" id="cbStayMonitoredBtn" onclick="choosePostPatrolDestination('monitored')">留在本页</button>
       </div>
     </div>
   </div>
@@ -3012,6 +3025,9 @@ export function renderDashboardHtml(): string {
     let cbState = null;
     let cbLastRenderedSeq = 0;
     let cbStateGen = 0;
+    let cbFrameBlobUrl = '';
+    let cbFrameFetchSeq = 0;
+    let cbChoosingDestination = false;
     let cbWheelAccumY = 0;
     let cbWheelFlushTimer = null;
     let cbWheelLastPos = { x: 683, y: 440 };
@@ -4706,7 +4722,7 @@ export function renderDashboardHtml(): string {
     function isCloudBrowserLockedNow() {
       const st = (currentState && currentState.status) || {};
       if (st.isRunningNow) return true;
-      if (cbState && cbState.mode === 'SPECTATE_PATROL') return true;
+      if (cbState && (cbState.mode === 'SPECTATE_PATROL' || cbState.mode === 'POST_PATROL_CHOICE')) return true;
       if (
         st.nextRunAt &&
         (st.mode === 'NORMAL' || st.mode === 'NIGHT' || st.mode === 'BURST')
@@ -4715,6 +4731,60 @@ export function renderDashboardHtml(): string {
         if (remainMs <= 0) return true;
       }
       return false;
+    }
+
+    function releaseCbFrameBlob() {
+      cbFrameFetchSeq = 0;
+      if (cbFrameBlobUrl) {
+        URL.revokeObjectURL(cbFrameBlobUrl);
+        cbFrameBlobUrl = '';
+      }
+    }
+
+    async function loadCloudBrowserFrame(targetSeq) {
+      if (!targetSeq || !cbOpen) return;
+      cbFrameFetchSeq = targetSeq;
+      try {
+        const resp = await fetch('/api/cloud-browser/frame?seq=' + targetSeq, { cache: 'no-store' });
+        if (resp.status === 401) {
+          location.replace('/login');
+          return;
+        }
+        if (!resp.ok || resp.status === 204) {
+          if (cbLastRenderedSeq === targetSeq) cbLastRenderedSeq = 0;
+          return;
+        }
+        const blob = await resp.blob();
+        if (!cbOpen || cbFrameFetchSeq !== targetSeq || !blob || blob.size === 0) {
+          if (cbLastRenderedSeq === targetSeq && (!blob || blob.size === 0)) cbLastRenderedSeq = 0;
+          return;
+        }
+        const nextUrl = URL.createObjectURL(blob);
+        const img = document.getElementById('cbPreviewImg');
+        const loading = document.getElementById('cbLoadingText');
+        if (!img) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+        const prevUrl = cbFrameBlobUrl;
+        img.onload = function() {
+          if (prevUrl && prevUrl !== nextUrl) {
+            URL.revokeObjectURL(prevUrl);
+          }
+          if (!cbOpen) return;
+          img.classList.remove('hidden');
+          if (loading) loading.classList.add('hidden');
+        };
+        img.onerror = function() {
+          URL.revokeObjectURL(nextUrl);
+          if (cbFrameBlobUrl === nextUrl) cbFrameBlobUrl = prevUrl;
+          if (cbLastRenderedSeq === targetSeq) cbLastRenderedSeq = 0;
+        };
+        cbFrameBlobUrl = nextUrl;
+        img.src = nextUrl;
+      } catch (e) {
+        if (cbLastRenderedSeq === targetSeq) cbLastRenderedSeq = 0;
+      }
     }
 
     function updateCloudBrowserCountdownUi() {
@@ -4763,9 +4833,12 @@ export function renderDashboardHtml(): string {
         if (isDueOrRunning) {
           modePill.textContent = '只读围观中';
           modePill.className = 'pill accent';
+        } else if (cbState && cbState.mode === 'POST_PATROL_CHOICE') {
+          modePill.textContent = '巡检完成';
+          modePill.className = 'pill ok';
         } else if (cbState && cbState.mode === 'STARTING') {
-          modePill.textContent = '启动中';
-          modePill.className = 'pill';
+          modePill.textContent = '加载页面中';
+          modePill.className = 'pill accent';
         } else if (cbState && cbState.mode === 'ERROR') {
           modePill.textContent = '暂不可用';
           modePill.className = 'pill danger';
@@ -4784,7 +4857,13 @@ export function renderDashboardHtml(): string {
       if (banner) {
         if (isDueOrRunning) {
           const prog = st.progressText ? ' · ' + st.progressText : '';
-          banner.textContent = '监控巡检进行中（只读围观，结束后自动恢复操作）' + prog;
+          banner.textContent = '监控巡检进行中（只读围观，结束后弹出页面选择）' + prog;
+          banner.className = 'cb-banner is-spectate';
+        } else if (cbState && cbState.mode === 'POST_PATROL_CHOICE') {
+          banner.textContent = '本轮笔记检查已完成，请在弹窗中选择回到小红书首页或留在被监控小红书主页';
+          banner.className = 'cb-banner is-spectate';
+        } else if (cbState && cbState.mode === 'STARTING' && cbFrameBlobUrl) {
+          banner.textContent = cbState.message || '正在打开目标页面，请稍候...';
           banner.className = 'cb-banner is-spectate';
         } else if (isWarn30s) {
           const secLeft = Math.max(1, Math.ceil(remainMs / 1000));
@@ -4795,6 +4874,29 @@ export function renderDashboardHtml(): string {
           banner.className = 'cb-banner is-warn';
         } else {
           banner.className = 'cb-banner hidden';
+        }
+      }
+
+      const postPatrolDlg = document.getElementById('cbPostPatrolDialog');
+      if (postPatrolDlg) {
+        const shouldShowChoice = Boolean(
+          cbOpen &&
+            !isDueOrRunning &&
+            !cbChoosingDestination &&
+            cbState &&
+            cbState.mode === 'POST_PATROL_CHOICE'
+        );
+        if (shouldShowChoice) {
+          const descEl = document.getElementById('cbPostPatrolDesc');
+          const profName = currentState && currentState.profile && currentState.profile.nickname;
+          if (descEl) {
+            descEl.textContent = profName
+              ? '监控巡检已结束，接下来你想回到小红书首页，还是留在「' + profName + '」的被监控小红书主页继续浏览？'
+              : '监控巡检已结束，接下来你想回到小红书首页，还是留在当前被监控的小红书主页继续浏览？';
+          }
+          postPatrolDlg.classList.remove('hidden');
+        } else {
+          postPatrolDlg.classList.add('hidden');
         }
       }
 
@@ -4864,28 +4966,55 @@ export function renderDashboardHtml(): string {
       const loading = document.getElementById('cbLoadingText');
       if (cbState && cbState.frameSeq > 0 && img) {
         if (cbState.frameSeq !== cbLastRenderedSeq) {
-          const targetSeq = cbState.frameSeq;
-          cbLastRenderedSeq = targetSeq;
-          const nextSrc = '/api/cloud-browser/frame?seq=' + targetSeq;
-          img.onload = function() {
-            if (!cbOpen) return;
-            img.classList.remove('hidden');
-            if (loading) loading.classList.add('hidden');
-          };
-          img.onerror = function() {
-            if (cbLastRenderedSeq === targetSeq) {
-              cbLastRenderedSeq = 0;
-            }
-          };
-          img.src = nextSrc;
+          cbLastRenderedSeq = cbState.frameSeq;
+          void loadCloudBrowserFrame(cbState.frameSeq);
         }
-      } else if (loading) {
+      } else if (loading && !cbFrameBlobUrl) {
         loading.textContent = (cbState && cbState.message) || '正在启动云端浏览器（复用监控小号登录态）...';
         loading.classList.remove('hidden');
         if (img) img.classList.add('hidden');
       }
 
       updateCloudBrowserCountdownUi();
+    }
+
+    async function choosePostPatrolDestination(target) {
+      if (!cbOpen || cbChoosingDestination) return;
+      cbChoosingDestination = true;
+      cbOpening = true;
+      cbStateGen += 1;
+      const promptEl = document.getElementById('cbPostPatrolDialog');
+      if (promptEl) promptEl.classList.add('hidden');
+      const targetLabel = target === 'monitored' ? '被监控小红书主页' : '小红书首页';
+      cbState = Object.assign({}, cbState || {}, {
+        active: true,
+        mode: 'STARTING',
+        interactiveAllowed: false,
+        message: '正在打开' + targetLabel + '，请稍候...',
+        canUploadPost: false
+      });
+      updateCloudBrowserCountdownUi();
+      scheduleNextCloudBrowserPoll();
+      try {
+        const res = await cbFetchJson('/api/cloud-browser/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: target })
+        });
+        cbOpening = false;
+        cbChoosingDestination = false;
+        if (!cbOpen) return;
+        if (res) {
+          renderCloudBrowserState(res.state, res.status);
+          if (!res.ok && res.message) {
+            showToast(res.message, 'warn');
+          }
+        }
+      } catch (e) {
+        cbOpening = false;
+        cbChoosingDestination = false;
+        if (cbOpen) showToast('打开' + targetLabel + '失败，请重试', 'danger');
+      }
     }
 
     async function pollCloudBrowserStatus() {
@@ -4900,8 +5029,8 @@ export function renderDashboardHtml(): string {
         const res = await cbFetchJson('/api/cloud-browser/status');
         if (!cbOpen || cbActionBusy || gen !== cbStateGen) return;
         if (!res || !res.ok) return;
-        // 打开启动阶段忽略尚未切换过来的旧 CLOSED 状态，防止覆盖 STARTING/INTERACTIVE
-        if (cbOpening && res.state && res.state.mode === 'CLOSED') return;
+        // 打开/跳转启动阶段忽略尚未切换过来的旧 CLOSED / POST_PATROL_CHOICE 状态，防止覆盖 STARTING
+        if (cbOpening && res.state && (res.state.mode === 'CLOSED' || res.state.mode === 'POST_PATROL_CHOICE')) return;
         renderCloudBrowserState(res.state, res.status);
       } catch (e) {
         // ignore transient poll error
@@ -4913,9 +5042,11 @@ export function renderDashboardHtml(): string {
     async function openCloudBrowserModal() {
       cbOpen = true;
       cbOpening = true;
+      cbChoosingDestination = false;
       cbPendingAction = null;
       cbLastRenderedSeq = 0;
       cbStateGen += 1;
+      releaseCbFrameBlob();
       cbState = {
         active: true,
         mode: 'STARTING',
@@ -4931,9 +5062,11 @@ export function renderDashboardHtml(): string {
       if (prevImg) {
         prevImg.onload = null;
         prevImg.onerror = null;
-        prevImg.src = '';
+        prevImg.removeAttribute('src');
         prevImg.classList.add('hidden');
       }
+      const promptEl = document.getElementById('cbPostPatrolDialog');
+      if (promptEl) promptEl.classList.add('hidden');
       document.getElementById('cloudBrowserModal').classList.remove('hidden');
       renderCloudBrowserState(cbState, currentState && currentState.status);
       stopCloudBrowserPolling();
@@ -4961,17 +5094,21 @@ export function renderDashboardHtml(): string {
     async function closeCloudBrowserModal() {
       cbOpen = false;
       cbOpening = false;
+      cbChoosingDestination = false;
       cbPendingAction = null;
       cbLastRenderedSeq = 0;
       cbStateGen += 1;
       stopCloudBrowserPolling();
+      releaseCbFrameBlob();
       const prevImg = document.getElementById('cbPreviewImg');
       if (prevImg) {
         prevImg.onload = null;
         prevImg.onerror = null;
-        prevImg.src = '';
+        prevImg.removeAttribute('src');
         prevImg.classList.add('hidden');
       }
+      const promptEl = document.getElementById('cbPostPatrolDialog');
+      if (promptEl) promptEl.classList.add('hidden');
       document.getElementById('cloudBrowserModal').classList.add('hidden');
       cbState = null;
       await fetch('/api/cloud-browser/close', { method: 'POST' }).catch(function() {});
@@ -5803,6 +5940,7 @@ export function renderDashboardHtml(): string {
       if (e.key === 'Escape') {
         if (!document.getElementById('lightbox').classList.contains('hidden')) return closeLightbox();
         if (!document.getElementById('confirmDialog').classList.contains('hidden')) return closeConfirm(false);
+        if (!document.getElementById('cbPostPatrolDialog').classList.contains('hidden')) return closeCloudBrowserModal();
         if (!document.getElementById('cloudBrowserModal').classList.contains('hidden')) return closeCloudBrowserModal();
         if (!document.getElementById('cloudLoginModal').classList.contains('hidden')) return closeCloudLoginModal();
         if (!document.getElementById('noteDrawer').classList.contains('hidden')) return closeDrawer();
@@ -5816,6 +5954,7 @@ export function renderDashboardHtml(): string {
       }
       if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
       const hasModalOpen =
+        !document.getElementById('cbPostPatrolDialog').classList.contains('hidden') ||
         !document.getElementById('cloudBrowserModal').classList.contains('hidden') ||
         !document.getElementById('cloudLoginModal').classList.contains('hidden') ||
         !document.getElementById('confirmDialog').classList.contains('hidden');

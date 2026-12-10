@@ -657,6 +657,7 @@ export type CloudBrowserMode =
   | 'STARTING'
   | 'INTERACTIVE'
   | 'SPECTATE_PATROL'
+  | 'POST_PATROL_CHOICE'
   | 'ERROR';
 
 export interface CloudBrowserState {

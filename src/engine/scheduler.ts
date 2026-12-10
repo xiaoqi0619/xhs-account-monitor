@@ -618,8 +618,14 @@ export class MonitorScheduler {
     return false;
   }
 
-  async openCloudBrowser(initialUrl?: string) {
-    return this.collector.openCloudBrowser(initialUrl, {
+  async openCloudBrowser(initialUrl?: string, target?: string) {
+    const resolvedUrl =
+      target === 'home'
+        ? 'https://www.xiaohongshu.com/explore'
+        : target === 'monitored'
+        ? this.config.targetProfileUrl || 'https://www.xiaohongshu.com/explore'
+        : initialUrl;
+    return this.collector.openCloudBrowser(resolvedUrl, {
       isPatrolRunning: this.isRunningNow || this.isPatrolDueForLock(),
     });
   }
