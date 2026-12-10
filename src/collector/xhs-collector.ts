@@ -553,14 +553,17 @@ export class XhsCollector {
     currentUrl: DEFAULT_CLOUD_BROWSER_URL,
     message: '',
     frameDataUrl: null,
+    frameSeq: 0,
     viewportWidth: 1366,
     viewportHeight: 880,
     canUploadPost: false,
     updatedAt: nowIso(),
   };
 
+  private cloudBrowserFrameBuf: Buffer | null = null;
   private activeCollectPage: Page | null = null;
-  private livePatrolFrameDataUrl: string | null = null;
+  private livePatrolFrameBuf: Buffer | null = null;
+  private livePatrolFrameSeq = 0;
   private livePatrolFrameUrl = '';
   private livePatrolLastShotAt = 0;
   private livePatrolShotInFlight = false;
@@ -621,7 +624,14 @@ export class XhsCollector {
     }
   }
 
-  private async captureCloudBrowserFrame(page: Page, quality = 74): Promise<void> {
+  getLatestCloudBrowserFrameBuffer(): Buffer | null {
+    if (this.activeCollectPage && this.livePatrolFrameBuf) {
+      return this.livePatrolFrameBuf;
+    }
+    return this.cloudBrowserFrameBuf || this.livePatrolFrameBuf;
+  }
+
+  private async captureCloudBrowserFrame(page: Page, quality = 52): Promise<void> {
     if (this.cloudBrowserShotInFlight) return;
     this.cloudBrowserShotInFlight = true;
     try {
@@ -634,10 +644,21 @@ export class XhsCollector {
         this.cloudBrowserLastUrl = curUrl;
       }
       this.cloudBrowserLastShotAt = Date.now();
+      const frameChanged =
+        !this.cloudBrowserFrameBuf ||
+        this.cloudBrowserState.frameSeq === 0 ||
+        !buf.equals(this.cloudBrowserFrameBuf);
+      if (frameChanged) {
+        this.cloudBrowserFrameBuf = buf;
+      }
+      const nextSeq = frameChanged
+        ? Math.max(this.cloudBrowserState.frameSeq, this.livePatrolFrameSeq) + 1
+        : this.cloudBrowserState.frameSeq;
       this.cloudBrowserState = {
         ...this.cloudBrowserState,
         currentUrl: curUrl || this.cloudBrowserLastUrl,
-        frameDataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        frameDataUrl: null,
+        frameSeq: nextSeq,
         canUploadPost,
         updatedAt: nowIso(),
       };
@@ -655,9 +676,13 @@ export class XhsCollector {
     this.livePatrolShotInFlight = true;
     try {
       if (page.isClosed()) return;
-      const buf = await page.screenshot({ type: 'jpeg', quality: 68 });
+      const buf = await page.screenshot({ type: 'jpeg', quality: 48 });
       const curUrl = page.url();
-      this.livePatrolFrameDataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+      const changed = !this.livePatrolFrameBuf || !buf.equals(this.livePatrolFrameBuf);
+      if (changed) {
+        this.livePatrolFrameBuf = buf;
+        this.livePatrolFrameSeq = Math.max(this.livePatrolFrameSeq, this.cloudBrowserState.frameSeq) + 1;
+      }
       this.livePatrolFrameUrl = curUrl || this.livePatrolFrameUrl;
       this.livePatrolLastShotAt = Date.now();
     } catch {
@@ -691,6 +716,7 @@ export class XhsCollector {
       Boolean(this.cloudBrowserOpenPromise);
     if (wasOpen) {
       this.cloudBrowserResumeAfterPatrol = true;
+      this.cloudBrowserFrameBuf = null;
       this.cloudBrowserState = {
         ...this.cloudBrowserState,
         active: true,
@@ -743,7 +769,8 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameDataUrl: this.livePatrolFrameDataUrl || this.cloudBrowserState.frameDataUrl,
+        frameDataUrl: null,
+        frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
         message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
         canUploadPost: false,
         updatedAt: nowIso(),
@@ -908,7 +935,8 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameDataUrl: this.livePatrolFrameDataUrl || this.cloudBrowserState.frameDataUrl,
+        frameDataUrl: null,
+        frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
         message: opts?.patrolProgressText
           ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
           : '监控巡检进行中（只读围观，结束后自动恢复操作）',
@@ -921,7 +949,7 @@ export class XhsCollector {
       this.cloudBrowserState.mode === 'INTERACTIVE' &&
       this.cloudBrowserPage &&
       !this.cloudBrowserActionLock &&
-      Date.now() - this.cloudBrowserLastShotAt >= 850
+      Date.now() - this.cloudBrowserLastShotAt >= 1200
     ) {
       await this.captureCloudBrowserFrame(this.cloudBrowserPage);
     }
@@ -950,16 +978,16 @@ export class XhsCollector {
     if (action.type === 'click') {
       const x = Math.max(2, Math.min(vp.width - 2, Math.round(Number(action.x) || 0)));
       const y = Math.max(2, Math.min(vp.height - 2, Math.round(Number(action.y) || 0)));
-      await page.mouse.move(x, y, { steps: 2 });
+      await page.mouse.move(x, y);
       await page.mouse.click(x, y);
-      await sleep(320);
+      await sleep(150);
     } else if (action.type === 'wheel') {
       const x = Math.max(2, Math.min(vp.width - 2, Math.round(Number(action.x) || 0)));
       const y = Math.max(2, Math.min(vp.height - 2, Math.round(Number(action.y) || 0)));
-      const dy = Math.max(-1800, Math.min(1800, Math.round(Number(action.deltaY) || 0)));
+      const dy = Math.max(-2400, Math.min(2400, Math.round(Number(action.deltaY) || 0)));
       await page.mouse.move(x, y);
       await page.mouse.wheel(0, dy);
-      await sleep(220);
+      await sleep(75);
     } else if (action.type === 'type') {
       const text = String(action.text || '');
       if (text) {
@@ -969,7 +997,7 @@ export class XhsCollector {
           // insertText 完整支持中文字符、标点与表情输入
           await page.keyboard.insertText(text);
         }
-        await sleep(220);
+        await sleep(90);
       }
     } else if (action.type === 'key') {
       const allowedKeys = new Set([
@@ -984,18 +1012,18 @@ export class XhsCollector {
       ]);
       if (allowedKeys.has(action.key)) {
         await page.keyboard.press(action.key);
-        await sleep(220);
+        await sleep(90);
       }
     } else if (action.type === 'navigate') {
       const safeUrl = sanitizeCloudBrowserUrl(action.url);
       await page.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      await sleep(550);
+      await sleep(320);
     } else if (action.type === 'back') {
       await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
-      await sleep(380);
+      await sleep(200);
     } else if (action.type === 'refresh' && opts?.reloadOnRefresh) {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
-      await sleep(600);
+      await sleep(350);
     }
   }
 
@@ -1146,6 +1174,7 @@ export class XhsCollector {
       await this.cloudBrowserOpenPromise.catch(() => {});
     }
     await this.releaseInteractiveCloudBrowserContext();
+    this.cloudBrowserFrameBuf = null;
     this.cloudBrowserState = {
       active: false,
       mode: 'CLOSED',
@@ -1153,6 +1182,7 @@ export class XhsCollector {
       currentUrl: this.cloudBrowserLastUrl,
       message: '已关闭云端浏览器',
       frameDataUrl: null,
+      frameSeq: 0,
       viewportWidth: 1366,
       viewportHeight: 880,
       canUploadPost: false,
@@ -2420,7 +2450,7 @@ export class XhsCollector {
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
       this.activeCollectPage = null;
-      this.livePatrolFrameDataUrl = null;
+      this.livePatrolFrameBuf = null;
       this.livePatrolFrameUrl = '';
       if (context) {
         await context.close().catch(() => {});

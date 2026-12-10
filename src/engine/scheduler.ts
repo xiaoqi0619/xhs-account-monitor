@@ -636,6 +636,10 @@ export class MonitorScheduler {
     };
   }
 
+  getLatestCloudBrowserFrameBuffer(): Buffer | null {
+    return this.collector.getLatestCloudBrowserFrameBuffer();
+  }
+
   async dispatchCloudBrowserInput(action: CloudBrowserInputAction) {
     if (this.isPatrolDueForLock()) {
       const state = await this.collector.getCloudBrowserState({

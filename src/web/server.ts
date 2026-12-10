@@ -526,6 +526,20 @@ export function createWebApp(
     return c.json({ ok: true, ...data });
   });
 
+  app.get('/api/cloud-browser/frame', (c) => {
+    const buf = scheduler.getLatestCloudBrowserFrameBuffer();
+    if (!buf) {
+      return c.body(null, 204);
+    }
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
   app.post('/api/cloud-browser/input', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<CloudBrowserInputAction> & {
       x?: number;

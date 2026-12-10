@@ -1741,7 +1741,12 @@ export function renderDashboardHtml(): string {
     .dialog-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
     .cloud-dialog-box { width: min(480px, 100%); transition: width 0.16s ease; }
-    .cloud-dialog-box.is-full-view { width: min(940px, 96vw); max-height: 94vh; overflow-y: auto; }
+    .cloud-dialog-box.is-full-view {
+      width: min(1040px, 96vw, calc((100vh - 220px) * 1366 / 880 + 40px));
+      min-width: min(620px, 96vw);
+      max-height: 94vh;
+      overflow-y: auto;
+    }
     .qr-stage {
       min-height: 240px;
       border-radius: 10px;
@@ -1767,7 +1772,6 @@ export function renderDashboardHtml(): string {
       position: relative;
       width: 100%;
       aspect-ratio: 1366 / 880;
-      max-height: 64vh;
       flex-shrink: 0;
       border-radius: 9px;
       border: 1px solid var(--border-strong);
@@ -1809,10 +1813,12 @@ export function renderDashboardHtml(): string {
     }
     .remote-kbd-bar .input { flex: 1; min-width: 180px; }
     .cb-dialog-box {
-      width: min(1060px, 96vw);
-      max-height: 94vh;
+      width: min(1366px, 96vw, calc((100vh - 184px) * 1366 / 880 + 32px));
+      min-width: min(640px, 96vw);
+      max-height: 96vh;
+      padding: 12px 16px;
       overflow-y: auto;
-      gap: 10px;
+      gap: 8px;
     }
     .cb-header {
       display: flex;
@@ -2875,9 +2881,9 @@ export function renderDashboardHtml(): string {
         <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="请先点击「去发帖」进入发布页后再上传" onclick="triggerCbFilePicker()">上传图片发帖</button>
       </div>
 
-      <div class="remote-screen-wrap" id="cbScreenWrap">
+      <div class="remote-screen-wrap" id="cbScreenWrap" onwheel="handleCbScreenWheel(event)">
         <span id="cbSpectateBadge" class="pill accent cb-spectate-badge hidden"><span class="pill-dot"></span>实时围观巡检中 · 禁止操作</span>
-        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" onwheel="handleCbScreenWheel(event)" />
+        <img id="cbPreviewImg" class="remote-screen-img hidden" src="" alt="云端小红书实时画面" draggable="false" ondragstart="return false;" onclick="handleCbScreenClick(event)" />
         <div id="cbLoadingText" style="font-size:12.5px;color:var(--text-muted);">正在启动云端浏览器（复用监控小号登录态）...</div>
         <span id="cbClickDot" class="remote-click-dot hidden"></span>
       </div>
@@ -2994,6 +3000,7 @@ export function renderDashboardHtml(): string {
     };
 
     let serverClockOffsetMs = 0;
+    let serverClockCalibrated = false;
     let lastAutoTriggeredTarget = '';
     let lastActiveTargetUid = '';
     let lastSeenDataVersion = '';
@@ -3003,9 +3010,28 @@ export function renderDashboardHtml(): string {
     let cbOpening = false;
     let cbPollTimer = null;
     let cbState = null;
-    let cbWheelLastSentAt = 0;
+    let cbLastRenderedSeq = 0;
+    let cbStateGen = 0;
+    let cbWheelAccumY = 0;
+    let cbWheelFlushTimer = null;
+    let cbWheelLastPos = { x: 683, y: 440 };
     let cbActionBusy = false;
     let cbPendingAction = null;
+
+    function syncServerClockOffset(serverNowIso, reqStartedAt, allowDriftAdjust) {
+      if (!serverNowIso) return;
+      const srvMs = Date.parse(serverNowIso);
+      if (isNaN(srvMs)) return;
+      const nowMs = Date.now();
+      const localRefMs = reqStartedAt && nowMs >= reqStartedAt
+        ? reqStartedAt + Math.round((nowMs - reqStartedAt) / 2)
+        : nowMs;
+      const nextOffset = srvMs - localRefMs;
+      if (!serverClockCalibrated || (allowDriftAdjust && Math.abs(nextOffset - serverClockOffsetMs) > 5000)) {
+        serverClockOffsetMs = nextOffset;
+        serverClockCalibrated = true;
+      }
+    }
 
     function fmtClockHMS(iso) {
       if (!iso) return '--:--:--';
@@ -3305,6 +3331,7 @@ export function renderDashboardHtml(): string {
 
     async function loadOverview() {
       try {
+        const reqStartedAt = Date.now();
         const resp = await fetch('/api/overview');
         if (resp.status === 401) {
           location.replace('/login');
@@ -3321,8 +3348,7 @@ export function renderDashboardHtml(): string {
         const cbOpenBtn = document.getElementById('openCloudBrowserBtn');
         if (cbOpenBtn) cbOpenBtn.classList.toggle('hidden', !st.isHeadlessServer);
         if (st && st.serverNow) {
-          const srvMs = Date.parse(st.serverNow);
-          if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();
+          syncServerClockOffset(st.serverNow, reqStartedAt, true);
         }
         const prof = res.profile;
         const cfg = res.config || {};
@@ -4646,6 +4672,11 @@ export function renderDashboardHtml(): string {
         clearInterval(cbPollTimer);
         cbPollTimer = null;
       }
+      if (cbWheelFlushTimer) {
+        clearTimeout(cbWheelFlushTimer);
+        cbWheelFlushTimer = null;
+      }
+      cbWheelAccumY = 0;
     }
 
     function isCloudBrowserLockedNow() {
@@ -4800,14 +4831,25 @@ export function renderDashboardHtml(): string {
         if (!currentState) currentState = { status: statusObj };
         else currentState.status = statusObj;
         if (statusObj.serverNow) {
-          const srvMs = Date.parse(statusObj.serverNow);
-          if (!isNaN(srvMs)) serverClockOffsetMs = srvMs - Date.now();
+          // 仅在首次尚未校准时钟时初始化，避免慢响应/滚轮交互导致顶部倒计时来回跳动
+          syncServerClockOffset(statusObj.serverNow, 0, false);
         }
       }
 
       const img = document.getElementById('cbPreviewImg');
       const loading = document.getElementById('cbLoadingText');
-      if (cbState && cbState.frameDataUrl && img) {
+      if (cbState && cbState.frameSeq > 0 && img) {
+        if (cbState.frameSeq !== cbLastRenderedSeq) {
+          cbLastRenderedSeq = cbState.frameSeq;
+          const nextSrc = '/api/cloud-browser/frame?seq=' + cbState.frameSeq;
+          img.onload = function() {
+            if (!cbOpen) return;
+            img.classList.remove('hidden');
+            if (loading) loading.classList.add('hidden');
+          };
+          img.src = nextSrc;
+        }
+      } else if (cbState && cbState.frameDataUrl && img) {
         img.src = cbState.frameDataUrl;
         img.classList.remove('hidden');
         if (loading) loading.classList.add('hidden');
@@ -4821,9 +4863,11 @@ export function renderDashboardHtml(): string {
     }
 
     async function pollCloudBrowserStatus() {
-      if (!cbOpen) return;
+      if (!cbOpen || cbActionBusy || cbWheelFlushTimer) return;
+      const gen = cbStateGen;
       try {
         const res = await fetch('/api/cloud-browser/status').then(function(r) { return r.json(); });
+        if (!cbOpen || cbActionBusy || gen !== cbStateGen) return;
         if (!res || !res.ok) return;
         // 打开启动阶段忽略尚未切换过来的旧 CLOSED 状态，防止覆盖 STARTING/INTERACTIVE
         if (cbOpening && res.state && res.state.mode === 'CLOSED') return;
@@ -4837,6 +4881,8 @@ export function renderDashboardHtml(): string {
       cbOpen = true;
       cbOpening = true;
       cbPendingAction = null;
+      cbLastRenderedSeq = 0;
+      cbStateGen += 1;
       cbState = {
         active: true,
         mode: 'STARTING',
@@ -4844,14 +4890,21 @@ export function renderDashboardHtml(): string {
         currentUrl: 'https://www.xiaohongshu.com/explore',
         message: '正在启动云端浏览器（复用监控小号登录态）...',
         frameDataUrl: null,
+        frameSeq: 0,
         viewportWidth: 1366,
         viewportHeight: 880,
         canUploadPost: false
       };
+      const prevImg = document.getElementById('cbPreviewImg');
+      if (prevImg) {
+        prevImg.onload = null;
+        prevImg.src = '';
+        prevImg.classList.add('hidden');
+      }
       document.getElementById('cloudBrowserModal').classList.remove('hidden');
       renderCloudBrowserState(cbState, currentState && currentState.status);
       stopCloudBrowserPolling();
-      cbPollTimer = setInterval(pollCloudBrowserStatus, 1000);
+      cbPollTimer = setInterval(pollCloudBrowserStatus, 1200);
       try {
         const res = await fetch('/api/cloud-browser/open', {
           method: 'POST',
@@ -4876,7 +4929,15 @@ export function renderDashboardHtml(): string {
       cbOpen = false;
       cbOpening = false;
       cbPendingAction = null;
+      cbLastRenderedSeq = 0;
+      cbStateGen += 1;
       stopCloudBrowserPolling();
+      const prevImg = document.getElementById('cbPreviewImg');
+      if (prevImg) {
+        prevImg.onload = null;
+        prevImg.src = '';
+        prevImg.classList.add('hidden');
+      }
       document.getElementById('cloudBrowserModal').classList.add('hidden');
       cbState = null;
       await fetch('/api/cloud-browser/close', { method: 'POST' }).catch(function() {});
@@ -4885,11 +4946,21 @@ export function renderDashboardHtml(): string {
     async function cbSendAction(action) {
       if (!cbOpen || isCloudBrowserLockedNow()) return;
       if (cbActionBusy) {
-        // 保留最新一条点击/操作，前一条结束后立刻补发，不静默丢弃点击
-        cbPendingAction = action;
+        // 连续滚轮合并累加，其他操作保留最新一条，前一条结束后立刻补发
+        if (action.type === 'wheel' && cbPendingAction && cbPendingAction.type === 'wheel') {
+          cbPendingAction = {
+            type: 'wheel',
+            x: action.x,
+            y: action.y,
+            deltaY: Math.max(-2400, Math.min(2400, cbPendingAction.deltaY + action.deltaY))
+          };
+        } else {
+          cbPendingAction = action;
+        }
         return;
       }
       cbActionBusy = true;
+      cbStateGen += 1;
       try {
         const res = await fetch('/api/cloud-browser/input', {
           method: 'POST',
@@ -4952,17 +5023,25 @@ export function renderDashboardHtml(): string {
       e.preventDefault();
       if (isCloudBrowserLockedNow()) return;
       if (!cbState || cbState.mode !== 'INTERACTIVE' || !cbState.interactiveAllowed) return;
-      const now = Date.now();
-      if (now - cbWheelLastSentAt < 260) return;
-      cbWheelLastSentAt = now;
       const img = document.getElementById('cbPreviewImg');
       const vw = (cbState && cbState.viewportWidth) || 1366;
       const vh = (cbState && cbState.viewportHeight) || 880;
       const r = img ? getContainedImgRect(img, vw, vh) : null;
-      const vx = r && r.width ? Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * vw) : Math.round(vw * 0.5);
-      const vy = r && r.height ? Math.round(Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) * vh) : Math.round(vh * 0.5);
-      const dy = Math.max(-900, Math.min(900, Math.round(e.deltaY * 1.4 || 320)));
-      cbSendAction({ type: 'wheel', x: vx, y: vy, deltaY: dy });
+      cbWheelLastPos = {
+        x: r && r.width ? Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * vw) : Math.round(vw * 0.5),
+        y: r && r.height ? Math.round(Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) * vh) : Math.round(vh * 0.5)
+      };
+      const step = Math.round((e.deltaY || 120) * 1.4);
+      cbWheelAccumY = Math.max(-2400, Math.min(2400, cbWheelAccumY + step));
+      if (!cbWheelFlushTimer) {
+        cbWheelFlushTimer = setTimeout(function() {
+          cbWheelFlushTimer = null;
+          const dy = cbWheelAccumY;
+          cbWheelAccumY = 0;
+          if (!dy || !cbOpen || isCloudBrowserLockedNow()) return;
+          cbSendAction({ type: 'wheel', x: cbWheelLastPos.x, y: cbWheelLastPos.y, deltaY: dy });
+        }, 75);
+      }
     }
 
     function cbNavigate(url) {
@@ -5005,6 +5084,7 @@ export function renderDashboardHtml(): string {
         return;
       }
       cbActionBusy = true;
+      cbStateGen += 1;
       updateCloudBrowserCountdownUi();
       showToast('正在上传 ' + files.length + ' 个文件到云端小红书...', 'ok');
       try {

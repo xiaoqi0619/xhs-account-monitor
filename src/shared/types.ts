@@ -666,6 +666,8 @@ export interface CloudBrowserState {
   currentUrl: string;
   message: string;
   frameDataUrl: string | null;
+  /** 最新帧递增序号（前端通过 /api/cloud-browser/frame?seq=N 加载原生二进制 JPEG，零 Base64 膨胀） */
+  frameSeq: number;
   viewportWidth: number;
   viewportHeight: number;
   /** 是否已进入小红书创作者发帖页且检测到文件上传框 */

@@ -659,6 +659,10 @@ async function runSelfTest(): Promise<void> {
     assert.ok(htmlBody.includes('value="NICKNAME_CHANGED"'), 'Web 控制台筛选器应支持筛选 NICKNAME_CHANGED');
     assert.ok(htmlBody.includes('value="GENDER_CHANGED"'), 'Web 控制台筛选器应支持筛选 GENDER_CHANGED');
     assert.ok(htmlBody.includes('value="BIO_CHANGED"'), 'Web 控制台筛选器应支持筛选 BIO_CHANGED');
+    assert.ok(
+      htmlBody.includes('/api/cloud-browser/frame?seq=') && htmlBody.includes('syncServerClockOffset'),
+      '云端浏览器应使用二进制 JPEG 帧接口与防抖动时钟校准'
+    );
     const scriptMatch = htmlBody.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch && scriptMatch[1], 'Web 控制台应包含内联前端脚本');
     new vm.Script(scriptMatch[1]);
@@ -2396,12 +2400,17 @@ async function runSelfTest(): Promise<void> {
     assert.equal(rCbStatus.status, 200);
     const cbStatusJson = (await rCbStatus.json()) as {
       ok: boolean;
-      state: { mode: string; interactiveAllowed: boolean };
+      state: { mode: string; interactiveAllowed: boolean; frameSeq: number };
       status: { mode: string };
     };
     assert.equal(cbStatusJson.ok, true);
     assert.equal(cbStatusJson.state.mode, 'CLOSED');
     assert.equal(cbStatusJson.state.interactiveAllowed, false);
+    assert.equal(cbStatusJson.state.frameSeq, 0);
+
+    // 未打开云端浏览器时二进制帧接口应返回 204 无内容
+    const rCbFrameClosed = await app.request('/api/cloud-browser/frame?seq=0');
+    assert.equal(rCbFrameClosed.status, 204, '未开启云端浏览器时二进制帧路由应返回 204');
 
     // 未打开云端浏览器时发送输入应安全拒绝
     const rCbInputClosed = await app.request('/api/cloud-browser/input', {
