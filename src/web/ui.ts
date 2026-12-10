@@ -4669,7 +4669,7 @@ export function renderDashboardHtml(): string {
 
     function stopCloudBrowserPolling() {
       if (cbPollTimer) {
-        clearInterval(cbPollTimer);
+        clearTimeout(cbPollTimer);
         cbPollTimer = null;
       }
       if (cbWheelFlushTimer) {
@@ -4677,6 +4677,30 @@ export function renderDashboardHtml(): string {
         cbWheelFlushTimer = null;
       }
       cbWheelAccumY = 0;
+    }
+
+    function scheduleNextCloudBrowserPoll() {
+      if (cbPollTimer) {
+        clearTimeout(cbPollTimer);
+        cbPollTimer = null;
+      }
+      if (!cbOpen) return;
+      const st = (currentState && currentState.status) || {};
+      const isFastMode = Boolean(
+        cbOpening ||
+          st.isRunningNow ||
+          (cbState && (cbState.mode === 'SPECTATE_PATROL' || cbState.mode === 'STARTING'))
+      );
+      cbPollTimer = setTimeout(pollCloudBrowserStatus, isFastMode ? 800 : 1800);
+    }
+
+    async function cbFetchJson(url, opts) {
+      const resp = await fetch(url, opts);
+      if (resp.status === 401) {
+        location.replace('/login');
+        return null;
+      }
+      return resp.json();
     }
 
     function isCloudBrowserLockedNow() {
@@ -4840,19 +4864,21 @@ export function renderDashboardHtml(): string {
       const loading = document.getElementById('cbLoadingText');
       if (cbState && cbState.frameSeq > 0 && img) {
         if (cbState.frameSeq !== cbLastRenderedSeq) {
-          cbLastRenderedSeq = cbState.frameSeq;
-          const nextSrc = '/api/cloud-browser/frame?seq=' + cbState.frameSeq;
+          const targetSeq = cbState.frameSeq;
+          cbLastRenderedSeq = targetSeq;
+          const nextSrc = '/api/cloud-browser/frame?seq=' + targetSeq;
           img.onload = function() {
             if (!cbOpen) return;
             img.classList.remove('hidden');
             if (loading) loading.classList.add('hidden');
           };
+          img.onerror = function() {
+            if (cbLastRenderedSeq === targetSeq) {
+              cbLastRenderedSeq = 0;
+            }
+          };
           img.src = nextSrc;
         }
-      } else if (cbState && cbState.frameDataUrl && img) {
-        img.src = cbState.frameDataUrl;
-        img.classList.remove('hidden');
-        if (loading) loading.classList.add('hidden');
       } else if (loading) {
         loading.textContent = (cbState && cbState.message) || '正在启动云端浏览器（复用监控小号登录态）...';
         loading.classList.remove('hidden');
@@ -4863,10 +4889,15 @@ export function renderDashboardHtml(): string {
     }
 
     async function pollCloudBrowserStatus() {
-      if (!cbOpen || cbActionBusy || cbWheelFlushTimer) return;
+      cbPollTimer = null;
+      if (!cbOpen) return;
+      if (cbActionBusy || cbWheelFlushTimer) {
+        scheduleNextCloudBrowserPoll();
+        return;
+      }
       const gen = cbStateGen;
       try {
-        const res = await fetch('/api/cloud-browser/status').then(function(r) { return r.json(); });
+        const res = await cbFetchJson('/api/cloud-browser/status');
         if (!cbOpen || cbActionBusy || gen !== cbStateGen) return;
         if (!res || !res.ok) return;
         // 打开启动阶段忽略尚未切换过来的旧 CLOSED 状态，防止覆盖 STARTING/INTERACTIVE
@@ -4874,6 +4905,8 @@ export function renderDashboardHtml(): string {
         renderCloudBrowserState(res.state, res.status);
       } catch (e) {
         // ignore transient poll error
+      } finally {
+        if (cbOpen) scheduleNextCloudBrowserPoll();
       }
     }
 
@@ -4889,7 +4922,6 @@ export function renderDashboardHtml(): string {
         interactiveAllowed: false,
         currentUrl: 'https://www.xiaohongshu.com/explore',
         message: '正在启动云端浏览器（复用监控小号登录态）...',
-        frameDataUrl: null,
         frameSeq: 0,
         viewportWidth: 1366,
         viewportHeight: 880,
@@ -4898,19 +4930,20 @@ export function renderDashboardHtml(): string {
       const prevImg = document.getElementById('cbPreviewImg');
       if (prevImg) {
         prevImg.onload = null;
+        prevImg.onerror = null;
         prevImg.src = '';
         prevImg.classList.add('hidden');
       }
       document.getElementById('cloudBrowserModal').classList.remove('hidden');
       renderCloudBrowserState(cbState, currentState && currentState.status);
       stopCloudBrowserPolling();
-      cbPollTimer = setInterval(pollCloudBrowserStatus, 1200);
+      scheduleNextCloudBrowserPoll();
       try {
-        const res = await fetch('/api/cloud-browser/open', {
+        const res = await cbFetchJson('/api/cloud-browser/open', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
-        }).then(function(r) { return r.json(); });
+        });
         cbOpening = false;
         if (!cbOpen) return;
         if (res) {
@@ -4935,6 +4968,7 @@ export function renderDashboardHtml(): string {
       const prevImg = document.getElementById('cbPreviewImg');
       if (prevImg) {
         prevImg.onload = null;
+        prevImg.onerror = null;
         prevImg.src = '';
         prevImg.classList.add('hidden');
       }
@@ -4962,11 +4996,11 @@ export function renderDashboardHtml(): string {
       cbActionBusy = true;
       cbStateGen += 1;
       try {
-        const res = await fetch('/api/cloud-browser/input', {
+        const res = await cbFetchJson('/api/cloud-browser/input', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(action)
-        }).then(function(r) { return r.json(); });
+        });
         if (res) {
           renderCloudBrowserState(res.state, res.status);
           if (!res.ok && res.message) {
@@ -5090,10 +5124,10 @@ export function renderDashboardHtml(): string {
       try {
         const fd = new FormData();
         files.forEach(function(f) { fd.append('files', f); });
-        const res = await fetch('/api/cloud-browser/upload', {
+        const res = await cbFetchJson('/api/cloud-browser/upload', {
           method: 'POST',
           body: fd
-        }).then(function(r) { return r.json(); });
+        });
         if (res) {
           renderCloudBrowserState(res.state, res.status);
           showToast(res.message || (res.ok ? '上传成功' : '上传失败'), res.ok ? 'ok' : 'warn');
@@ -5781,6 +5815,11 @@ export function renderDashboardHtml(): string {
         return;
       }
       if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+      const hasModalOpen =
+        !document.getElementById('cloudBrowserModal').classList.contains('hidden') ||
+        !document.getElementById('cloudLoginModal').classList.contains('hidden') ||
+        !document.getElementById('confirmDialog').classList.contains('hidden');
+      if (hasModalOpen) return;
 
       if (e.key === '1') switchTab('overview');
       else if (e.key === '2') switchTab('comparisons');

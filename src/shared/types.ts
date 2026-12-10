@@ -665,7 +665,6 @@ export interface CloudBrowserState {
   interactiveAllowed: boolean;
   currentUrl: string;
   message: string;
-  frameDataUrl: string | null;
   /** 最新帧递增序号（前端通过 /api/cloud-browser/frame?seq=N 加载原生二进制 JPEG，零 Base64 膨胀） */
   frameSeq: number;
   viewportWidth: number;

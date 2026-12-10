@@ -552,7 +552,6 @@ export class XhsCollector {
     interactiveAllowed: false,
     currentUrl: DEFAULT_CLOUD_BROWSER_URL,
     message: '',
-    frameDataUrl: null,
     frameSeq: 0,
     viewportWidth: 1366,
     viewportHeight: 880,
@@ -657,7 +656,6 @@ export class XhsCollector {
       this.cloudBrowserState = {
         ...this.cloudBrowserState,
         currentUrl: curUrl || this.cloudBrowserLastUrl,
-        frameDataUrl: null,
         frameSeq: nextSeq,
         canUploadPost,
         updatedAt: nowIso(),
@@ -769,7 +767,6 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameDataUrl: null,
         frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
         message: '监控巡检进行中（只读围观，结束后自动恢复操作）',
         canUploadPost: false,
@@ -935,7 +932,6 @@ export class XhsCollector {
         mode: 'SPECTATE_PATROL',
         interactiveAllowed: false,
         currentUrl: this.livePatrolFrameUrl || this.cloudBrowserState.currentUrl,
-        frameDataUrl: null,
         frameSeq: this.livePatrolFrameSeq || this.cloudBrowserState.frameSeq,
         message: opts?.patrolProgressText
           ? `监控巡检进行中（只读围观）：${opts.patrolProgressText}`
@@ -949,7 +945,7 @@ export class XhsCollector {
       this.cloudBrowserState.mode === 'INTERACTIVE' &&
       this.cloudBrowserPage &&
       !this.cloudBrowserActionLock &&
-      Date.now() - this.cloudBrowserLastShotAt >= 1200
+      Date.now() - this.cloudBrowserLastShotAt >= 1500
     ) {
       await this.captureCloudBrowserFrame(this.cloudBrowserPage);
     }
@@ -1127,7 +1123,7 @@ export class XhsCollector {
       if (!targetInput) {
         return {
           ok: false,
-          message: '当前页面未检测到文件上传入口，请先点上方「去发帖」进入创作者中心上传图文页，或点开评论区传图按钮后再试',
+          message: '当前页面未检测到文件上传入口，请先点上方「去发帖」进入创作者中心上传图文页后再试',
           state: { ...this.cloudBrowserState },
         };
       }
@@ -1181,7 +1177,6 @@ export class XhsCollector {
       interactiveAllowed: false,
       currentUrl: this.cloudBrowserLastUrl,
       message: '已关闭云端浏览器',
-      frameDataUrl: null,
       frameSeq: 0,
       viewportWidth: 1366,
       viewportHeight: 880,
@@ -1438,11 +1433,16 @@ export class XhsCollector {
     if (this.webQrState.active) {
       return { ok: true, message: '网页扫码会话已在运行中' };
     }
-    if (browserBusy) {
+    const needCloseCloudBrowser = browserBusy && this.cloudBrowserOwnsLock;
+    if (browserBusy && !needCloseCloudBrowser) {
       return { ok: false, message: '当前浏览器正在执行采集任务，请稍候几秒再试' };
     }
 
     browserBusy = true;
+    if (needCloseCloudBrowser) {
+      // 锁的所有权无缝移交给本次网页扫码会话，避免 closeCloudBrowser() 中途提前把 browserBusy 置为 false
+      this.cloudBrowserOwnsLock = false;
+    }
     this.qrCancelRequested = false;
     this.qrInteractiveMode = false;
     this.qrActionLock = false;
@@ -1463,6 +1463,9 @@ export class XhsCollector {
       let context: BrowserContext | null = null;
       let loggedInNickname: string | null = null;
       try {
+        if (needCloseCloudBrowser) {
+          await this.closeCloudBrowser();
+        }
         onProgress?.('正在启动无头浏览器获取登录二维码...');
         context = await this.launchContext(false, true);
         if (forceRelogin) {
@@ -1680,6 +1683,9 @@ export class XhsCollector {
     exportedAt?: string;
     cookies?: Cookie[];
   }> {
+    if (browserBusy && this.cloudBrowserOwnsLock) {
+      await this.closeCloudBrowser();
+    }
     if (browserBusy) {
       return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
     }
@@ -1733,6 +1739,9 @@ export class XhsCollector {
         ok: false,
         message: '未能解析到有效的小红书 Cookie，请粘贴本系统导出的 JSON 或浏览器 Cookie 字符串',
       };
+    }
+    if (browserBusy && this.cloudBrowserOwnsLock) {
+      await this.closeCloudBrowser();
     }
     if (browserBusy) {
       return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
