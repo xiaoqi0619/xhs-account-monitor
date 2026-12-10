@@ -543,7 +543,7 @@ export function createWebApp(
     return c.json(res);
   });
 
-  // 5.5 云端远程浏览器（复用监控小号登录态 + 倒计时锁 + 实时只读围观巡检 + 本地选图上传发帖）
+  // 5.5 云端远程浏览器（复用监控小号登录态 + 倒计时锁 + 实时观看检查 + 本地选图「上传图片」）
   app.post('/api/cloud-browser/open', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { url?: string; target?: string };
     const res = await scheduler.openCloudBrowser(body.url, body.target);
@@ -618,6 +618,7 @@ export function createWebApp(
     return c.json({ ...res, status: scheduler.getStatus() });
   });
 
+  // 本地选图上传到云端小红书图文发布页：仅允许图片格式，单次最多 18 张、单张 ≤ 20MB、总计 ≤ 100MB，纯内存转发不在服务器落盘
   app.post('/api/cloud-browser/upload', async (c) => {
     const form = await c.req.parseBody({ all: true }).catch(() => null);
     if (!form) {
@@ -633,30 +634,58 @@ export function createWebApp(
       (x): x is File => typeof x === 'object' && x !== null && typeof (x as File).arrayBuffer === 'function'
     );
     if (fileObjs.length === 0) {
-      return c.json({ ok: false, message: '未收到要上传的文件' }, 400);
-    }
-    if (fileObjs.length > 18) {
-      return c.json({ ok: false, message: '单次最多上传 18 个图片/视频文件' }, 400);
+      return c.json({ ok: false, message: '未收到要上传的图片' }, 400);
     }
 
+    const MAX_FILES = 18;
     const MAX_FILE_BYTES = 20 * 1024 * 1024;
-    const allowedExtRe = /\.(jpe?g|png|webp|gif|bmp|heic|mp4|mov)$/i;
-    const uploadFiles: CloudBrowserUploadFile[] = [];
+    const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+    const allowedExtRe = /\.(jpe?g|png|webp|gif|bmp|heic)$/i;
+
+    if (fileObjs.length > MAX_FILES) {
+      return c.json({ ok: false, message: `单次最多上传 ${MAX_FILES} 张图片` }, 400);
+    }
+
+    // 先完成全部文件类型与大小预检，再读取二进制缓冲，避免超大请求无效占用服务器内存
+    const validatedMeta: Array<{ file: File; safeName: string; mimeType: string }> = [];
+    let declaredTotalBytes = 0;
     for (const f of fileObjs) {
-      const safeName = path.basename(f.name || 'upload.jpg').replace(/[^\w.\-\u4e00-\u9fa5]/g, '_') || 'upload.jpg';
+      const safeName =
+        path.basename(f.name || 'upload.jpg').replace(/[^\w.\-\u4e00-\u9fa5]/g, '_') || 'upload.jpg';
       const mime = String(f.type || '').toLowerCase();
-      const mimeOk =
-        mime.startsWith('image/') || mime === 'video/mp4' || mime === 'video/quicktime';
-      if (!mimeOk && !allowedExtRe.test(safeName)) {
-        return c.json({ ok: false, message: `不支持的文件类型：${safeName}（仅支持图片或 MP4/MOV 视频）` }, 400);
+      const isExplicitVideo = mime.startsWith('video/');
+      const isImage = !isExplicitVideo && (mime.startsWith('image/') || allowedExtRe.test(safeName));
+      if (!isImage) {
+        return c.json({ ok: false, message: `不支持的文件类型：${safeName}（仅支持图片格式）` }, 400);
       }
       if (f.size > MAX_FILE_BYTES) {
-        return c.json({ ok: false, message: `文件 ${safeName} 超过 20MB 上限` }, 400);
+        return c.json({ ok: false, message: `图片 ${safeName} 超过单张 20MB 上限` }, 400);
       }
-      const buf = Buffer.from(await f.arrayBuffer());
+      declaredTotalBytes += f.size;
+      if (declaredTotalBytes > MAX_TOTAL_BYTES) {
+        return c.json({ ok: false, message: '单次上传图片总大小不能超过 100MB，请分批上传' }, 400);
+      }
+      validatedMeta.push({
+        file: f,
+        safeName,
+        mimeType: mime.startsWith('image/') ? mime : 'image/jpeg',
+      });
+    }
+
+    const uploadFiles: CloudBrowserUploadFile[] = [];
+    let actualTotalBytes = 0;
+    for (const item of validatedMeta) {
+      const buf = Buffer.from(await item.file.arrayBuffer());
+      if (buf.length > MAX_FILE_BYTES) {
+        return c.json({ ok: false, message: `图片 ${item.safeName} 超过单张 20MB 上限` }, 400);
+      }
+      actualTotalBytes += buf.length;
+      if (actualTotalBytes > MAX_TOTAL_BYTES) {
+        return c.json({ ok: false, message: '单次上传图片总大小不能超过 100MB，请分批上传' }, 400);
+      }
       uploadFiles.push({
-        name: safeName,
-        mimeType: mime || 'image/jpeg',
+        name: item.safeName,
+        mimeType: item.mimeType,
         buffer: buf,
       });
     }

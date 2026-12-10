@@ -2899,7 +2899,7 @@ export function renderDashboardHtml(): string {
       <div class="cb-header">
         <div class="cb-header-left">
           <span class="dialog-title" id="cbTitle">云端浏览器</span>
-          <span class="info-tip" tabindex="0" aria-label="使用说明" data-tip="复用监控小号登录态浏览、评论与发帖；定时检查前 30 秒预警，检查期间自动切为仅观看，结束后弹窗选择回到首页或留在本页；本地选图仅内存转发不在云端留存，进入发帖页后自动解锁上传">
+          <span class="info-tip" tabindex="0" aria-label="使用说明" data-tip="复用监控小号登录态浏览、评论与发帖；定时检查前 30 秒预警，检查期间自动切为仅观看，结束后弹窗选择回到首页或留在本页；点击「发帖」进入图文发布页后自动解锁「上传图片」（单张 ≤ 20MB，单次总计 ≤ 100MB，仅内存转发不在云端留存）">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
           </span>
           <span class="pill" id="cbModePill">连接中</span>
@@ -2920,10 +2920,10 @@ export function renderDashboardHtml(): string {
       <div class="cb-toolbar">
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
-        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">发现首页</button>
-        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish')">去发帖</button>
-        <input id="cbFileInput" type="file" class="hidden" accept="image/*,video/mp4,video/quicktime" multiple onchange="handleCbFileUpload(event)" />
-        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="进入发帖页后可用" onclick="triggerCbFilePicker()">上传图片发帖</button>
+        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">首页</button>
+        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish?target=image')">发帖</button>
+        <input id="cbFileInput" type="file" class="hidden" accept="image/*" multiple onchange="handleCbFileUpload(event)" />
+        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="点击「发帖」进入图文发布页后可用" onclick="triggerCbFilePicker()">上传图片</button>
       </div>
 
       <div class="remote-screen-wrap" id="cbScreenWrap" onwheel="handleCbScreenWheel(event)">
@@ -2947,7 +2947,7 @@ export function renderDashboardHtml(): string {
     <div class="dialog-box">
       <div class="dialog-head-row">
         <div class="dialog-title" id="cbPostPatrolTitle">检查已完成</div>
-        <span class="info-tip" tabindex="0" aria-label="说明" data-tip="「回到首页」打开小红书发现首页；「留在本页」打开被监控账号主页并回到页头">
+        <span class="info-tip" tabindex="0" aria-label="说明" data-tip="「回到首页」打开小红书首页；「留在本页」打开被监控账号主页并回到页头">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
         </span>
       </div>
@@ -5028,7 +5028,9 @@ export function renderDashboardHtml(): string {
         const readyForUpload = Boolean(canInteract && cbState && cbState.canUploadPost);
         uploadBtn.disabled = !readyForUpload;
         uploadBtn.classList.toggle('btn-primary', readyForUpload);
-        uploadBtn.title = readyForUpload ? '选择本地图片上传' : '进入发帖页后可用';
+        uploadBtn.title = readyForUpload
+          ? '选择本地图片上传（单张 ≤ 20MB，总计 ≤ 100MB）'
+          : '点击「发帖」进入图文发布页后可用';
       }
     }
 
@@ -5333,7 +5335,7 @@ export function renderDashboardHtml(): string {
       const text = input ? input.value : '';
       if (!text) return;
       if (isCloudBrowserLockedNow()) {
-        showToast('定时监控已接管，请待巡检完成后再发送', 'warn');
+        showToast('正在检查中，请待本轮结束后再发送', 'warn');
         return;
       }
       input.value = '';
@@ -5356,17 +5358,53 @@ export function renderDashboardHtml(): string {
       }
     }
 
+    /**
+     * 处理云端浏览器「上传图片」本地选图事件：
+     * 在前端先完成图片格式、18 张数量、单张 20MB 与单次总计 100MB 预检，避免超大选择浪费云端上行带宽。
+     */
     async function handleCbFileUpload(e) {
       const files = e.target && e.target.files ? Array.from(e.target.files) : [];
+      if (e.target) e.target.value = '';
       if (files.length === 0) return;
       if (isCloudBrowserLockedNow()) {
-        showToast('定时监控已接管，暂不可上传图片', 'warn');
+        showToast('正在检查中，暂不可上传图片', 'warn');
         return;
       }
+
+      const MAX_FILES = 18;
+      const MAX_FILE_BYTES = 20 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+      const imageExtRe = /\.(jpe?g|png|webp|gif|bmp|heic)$/i;
+
+      if (files.length > MAX_FILES) {
+        showToast('单次最多上传 18 张图片', 'warn');
+        return;
+      }
+      let totalBytes = 0;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const mime = (f.type || '').toLowerCase();
+        const isImage = !mime.startsWith('video/') && (mime.startsWith('image/') || imageExtRe.test(f.name || ''));
+        if (!isImage) {
+          showToast('仅支持上传图片格式：' + (f.name || '所选文件'), 'warn');
+          return;
+        }
+        if (f.size > MAX_FILE_BYTES) {
+          showToast('图片「' + (f.name || '未命名') + '」超过单张 20MB 上限', 'warn');
+          return;
+        }
+        totalBytes += f.size;
+      }
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+        showToast('本次共 ' + totalMb + 'MB，超过单次 100MB 上限，请分批上传', 'warn');
+        return;
+      }
+
       cbActionBusy = true;
       cbStateGen += 1;
       updateCloudBrowserCountdownUi();
-      showToast('正在上传 ' + files.length + ' 个文件到云端小红书...', 'ok');
+      showToast('正在上传 ' + files.length + ' 张图片...', 'ok');
       try {
         const fd = new FormData();
         files.forEach(function(f) { fd.append('files', f); });
@@ -5379,7 +5417,7 @@ export function renderDashboardHtml(): string {
           showToast(res.message || (res.ok ? '上传成功' : '上传失败'), res.ok ? 'ok' : 'warn');
         }
       } catch (err) {
-        showToast('上传文件失败，请重试', 'danger');
+        showToast('上传图片失败，请重试', 'danger');
       } finally {
         cbActionBusy = false;
         updateCloudBrowserCountdownUi();

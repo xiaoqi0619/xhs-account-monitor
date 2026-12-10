@@ -13,6 +13,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import {
   isCloudBrowserPublishPageUrl,
+  isImageUploadAcceptAttr,
   orderNotesForInspection,
   parseImportedCookiesInput,
   sanitizeCloudBrowserUrl,
@@ -2616,18 +2617,42 @@ async function runSelfTest(): Promise<void> {
     assert.equal(
       isCloudBrowserPublishPageUrl('https://creator.xiaohongshu.com/publish/publish?target=image'),
       true,
-      '创作者发帖页应识别为可上传发帖页面'
+      '创作者图文发布页应识别为可上传图片页面'
+    );
+    assert.equal(
+      isCloudBrowserPublishPageUrl('https://creator.xiaohongshu.com/publish/publish?target=video'),
+      false,
+      '创作者视频发布页不应解锁「上传图片」按钮'
     );
     assert.equal(
       isCloudBrowserPublishPageUrl('https://creator.xiaohongshu.com/login'),
       false,
-      '创作者登录页尚未进入发帖页，不应解锁上传按钮'
+      '创作者登录页尚未进入图文发布页，不应解锁「上传图片」按钮'
     );
     assert.equal(
       isCloudBrowserPublishPageUrl('https://www.xiaohongshu.com/explore'),
       false,
-      '发现首页不应解锁上传图片发帖按钮'
+      '首页不应解锁「上传图片」按钮'
     );
+
+    // 14.0.5 图片上传框 accept 识别：严格放行图片输入框、拦截纯视频输入框
+    assert.equal(
+      isImageUploadAcceptAttr('.jpg,.jpeg,.png,.webp'),
+      true,
+      '常见图片扩展名 accept 应识别为图片上传框'
+    );
+    assert.equal(isImageUploadAcceptAttr('image/*'), true, 'image/* 应识别为图片上传框');
+    assert.equal(
+      isImageUploadAcceptAttr('.mp4,.mov,.flv,.f4v,.mkv'),
+      false,
+      '纯视频扩展名 accept 不应识别为图片上传框'
+    );
+    assert.equal(
+      isImageUploadAcceptAttr('video/mp4,video/quicktime'),
+      false,
+      '纯视频 MIME accept 不应识别为图片上传框'
+    );
+    assert.equal(isImageUploadAcceptAttr(''), false, '空 accept 不应直接判定为图片上传框');
 
     const rCbStatus = await app.request('/api/cloud-browser/status');
     assert.equal(rCbStatus.status, 200);
@@ -2655,7 +2680,7 @@ async function runSelfTest(): Promise<void> {
     const cbInputClosedJson = (await rCbInputClosed.json()) as { ok: boolean };
     assert.equal(cbInputClosedJson.ok, false, '未启动云端浏览器时输入请求必须返回 ok=false');
 
-    // 文件上传安全校验：拒绝非法可执行扩展名、合法图片在未打开状态时优雅返回 ok=false
+    // 文件上传安全校验：拒绝非法可执行扩展名与视频文件、校验单次 100MB 总上限，合法图片在未打开状态时优雅返回 ok=false
     const badForm = new FormData();
     badForm.append('files', new File([Buffer.from('MZ')], 'malware.exe', { type: 'application/octet-stream' }));
     const rBadUpload = await app.request('/api/cloud-browser/upload', {
@@ -2663,6 +2688,25 @@ async function runSelfTest(): Promise<void> {
       body: badForm,
     });
     assert.equal(rBadUpload.status, 400, '非法文件类型上传必须被 400 拒绝');
+
+    const videoForm = new FormData();
+    videoForm.append('files', new File([Buffer.from('FAKEVIDEO')], 'clip.mp4', { type: 'video/mp4' }));
+    const rVideoUpload = await app.request('/api/cloud-browser/upload', {
+      method: 'POST',
+      body: videoForm,
+    });
+    assert.equal(rVideoUpload.status, 400, '视频文件上传必须被 400 拒绝（仅支持上传图片）');
+
+    const overTotalForm = new FormData();
+    const chunk18Mb = Buffer.alloc(18 * 1024 * 1024);
+    for (let i = 1; i <= 6; i++) {
+      overTotalForm.append('files', new File([chunk18Mb], `img-${i}.jpg`, { type: 'image/jpeg' }));
+    }
+    const rOverTotalUpload = await app.request('/api/cloud-browser/upload', {
+      method: 'POST',
+      body: overTotalForm,
+    });
+    assert.equal(rOverTotalUpload.status, 400, '单次总计超过 100MB 的多图上传必须被 400 拦截');
 
     const imgForm = new FormData();
     imgForm.append('files', new File([Buffer.from('FAKEPNG')], 'photo.png', { type: 'image/png' }));
@@ -2673,6 +2717,24 @@ async function runSelfTest(): Promise<void> {
     assert.equal(rImgClosed.status, 200);
     const imgClosedJson = (await rImgClosed.json()) as { ok: boolean };
     assert.equal(imgClosedJson.ok, false, '未开启云端浏览器时上传图片应优雅返回 ok=false');
+
+    // 校验前端页面按钮文案、直达图文发布页链接与纯图片 accept 属性
+    const rUiHtml = await app.request('/');
+    assert.equal(rUiHtml.status, 200);
+    const uiHtml = await rUiHtml.text();
+    assert.ok(uiHtml.includes('>首页</button>'), '云端浏览器工具栏应显示「首页」按钮');
+    assert.ok(uiHtml.includes('>发帖</button>'), '云端浏览器工具栏应显示「发帖」按钮');
+    assert.ok(uiHtml.includes('>上传图片</button>'), '云端浏览器工具栏应显示「上传图片」按钮');
+    assert.ok(
+      uiHtml.includes('https://creator.xiaohongshu.com/publish/publish?target=image'),
+      '「发帖」按钮应直达小红书创作者图文发布页'
+    );
+    assert.ok(uiHtml.includes('accept="image/*"'), '文件选择器应仅允许选择图片');
+    assert.ok(!uiHtml.includes('发现首页'), '界面不应残留旧文案「发现首页」');
+    assert.ok(!uiHtml.includes('去发帖'), '界面不应残留旧文案「去发帖」');
+    assert.ok(!uiHtml.includes('上传图片发帖'), '界面不应残留旧文案「上传图片发帖」');
+    assert.ok(!uiHtml.includes('video/mp4'), '前端图片选择器不应残留视频类型');
+    assert.ok(!uiHtml.includes('定时监控已接管'), '前端不应残留旧文案「定时监控已接管」');
 
     const rCbClose = await app.request('/api/cloud-browser/close', { method: 'POST' });
     assert.equal(rCbClose.status, 200);

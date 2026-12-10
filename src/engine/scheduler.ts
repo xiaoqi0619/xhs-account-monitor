@@ -858,7 +858,7 @@ export class MonitorScheduler {
     this.mode = 'RUNNING';
 
     try {
-      // 若用户当前正开着云端交互浏览器，先平滑交还浏览器锁并切为只读围观态，绝不与巡检抢锁
+      // 若用户当前正开着云端交互浏览器，先平滑交还浏览器锁并切为观看检查态，避免与检查任务抢锁
       await this.collector.yieldCloudBrowserForPatrol();
       if (collectAbort.signal.aborted || this.pauseRequestedDuringRun) {
         this.clearPatrolTimerAndCountdown();

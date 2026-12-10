@@ -510,13 +510,16 @@ export function sanitizeCloudBrowserUrl(raw?: string): string {
 }
 
 /**
- * 判断当前云端浏览器页面是否已进入小红书创作者发帖页（用于安全解锁「上传图片发帖」按钮）。
+ * 判断当前云端浏览器页面是否已进入小红书创作者图文发布页（用于安全解锁「上传图片」按钮）。
+ * 明确排除 `?target=video` 视频发布页，避免在上传视频标签页误解锁图片上传按钮。
  */
 export function isCloudBrowserPublishPageUrl(rawUrl?: string): boolean {
   try {
     const u = new URL(String(rawUrl || ''));
     const host = u.hostname.toLowerCase();
     const pathname = u.pathname.toLowerCase();
+    const target = (u.searchParams.get('target') || '').toLowerCase();
+    if (target === 'video') return false;
     return (
       host === 'creator.xiaohongshu.com' &&
       (pathname.includes('/publish') || pathname.includes('/new/note-manager'))
@@ -524,6 +527,25 @@ export function isCloudBrowserPublishPageUrl(rawUrl?: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * 判断文件上传框（`<input type="file">`）的 `accept` 属性是否明确支持图片上传：
+ * - 含 `image/*` 或常见图片扩展名（jpg/jpeg/png/webp/gif/bmp/heic）返回 true；
+ * - 仅含视频类型或视频扩展名（mp4/mov/flv/mkv 等）返回 false，避免误命中「上传视频」输入框；
+ * - `accept` 为空时返回 false（由页面查找逻辑在确认无视频输入框时再做安全兜底）。
+ */
+export function isImageUploadAcceptAttr(acceptAttr: string): boolean {
+  const lower = String(acceptAttr || '').trim().toLowerCase();
+  if (!lower) return false;
+  return /(?:image\/|\.(?:jpe?g|png|webp|gif|bmp|heic)\b)/i.test(lower);
+}
+
+/** 判断 `accept` 属性是否为纯视频上传框（用于排除视频标签页下的无 `accept` 兜底） */
+function isVideoOnlyUploadAcceptAttr(acceptAttr: string): boolean {
+  const lower = String(acceptAttr || '').trim().toLowerCase();
+  if (!lower || isImageUploadAcceptAttr(lower)) return false;
+  return /(?:video\/|\.(?:mp4|mov|flv|f4v|mkv|avi|rm|rmvb|m4v|mpg|mpeg|ts)\b)/i.test(lower);
 }
 
 /** 小红书浏览器采集器与云端交互会话管理器（单实例独占持久化 browser-profile 锁） */
@@ -625,16 +647,50 @@ export class XhsCollector {
     }, 30_000);
   }
 
-  private async detectFileInputOnPage(page: Page): Promise<boolean> {
+  /**
+   * 在当前页面及子框架中精准定位小红书图文发布页的图片上传 `<input type="file">`：
+   * 1. 优先命中 `accept` 明确支持图片的输入框；
+   * 2. 若页面未检测到纯视频上传框，再兜底允许无 `accept` 属性的文件输入框；
+   * 3. 严格忽略纯视频上传框，确保停留在「上传视频」标签页时不会误解锁「上传图片」按钮。
+   */
+  private async findImageFileInputOnPage(page: Page): Promise<ReturnType<Page['locator']> | null> {
     try {
-      for (const frame of [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())]) {
-        const cnt = await frame.locator('input[type="file"]').count().catch(() => 0);
-        if (cnt > 0) return true;
+      const frames = [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())];
+      for (const frame of frames) {
+        const accepts = await frame
+          .evaluate(() =>
+            Array.from(document.querySelectorAll('input[type="file"]')).map(
+              (el) => el.getAttribute('accept') || ''
+            )
+          )
+          .catch(() => [] as string[]);
+        if (accepts.length === 0) continue;
+
+        // 第一轮：优先命中明确接受图片格式的上传框
+        for (let i = 0; i < accepts.length; i++) {
+          if (isImageUploadAcceptAttr(accepts[i])) {
+            return frame.locator('input[type="file"]').nth(i);
+          }
+        }
+
+        // 第二轮兜底：仅当当前帧不存在纯视频上传框时，才允许未声明 accept 的上传框
+        const hasVideoOnlyInput = accepts.some((a) => isVideoOnlyUploadAcceptAttr(a));
+        if (!hasVideoOnlyInput) {
+          const emptyIdx = accepts.findIndex((a) => !a.trim());
+          if (emptyIdx >= 0) {
+            return frame.locator('input[type="file"]').nth(emptyIdx);
+          }
+        }
       }
-      return false;
+      return null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  /** 检测当前页面是否存在可用的图片上传入口（供 `canUploadPost` 状态位判断） */
+  private async detectImageFileInputOnPage(page: Page): Promise<boolean> {
+    return Boolean(await this.findImageFileInputOnPage(page));
   }
 
   getLatestCloudBrowserFrameBuffer(): Buffer | null {
@@ -660,7 +716,7 @@ export class XhsCollector {
       const buf = await page.screenshot({ type: 'jpeg', quality });
       const curUrl = page.url();
       const canUploadPost =
-        isCloudBrowserPublishPageUrl(curUrl) && (await this.detectFileInputOnPage(page));
+        isCloudBrowserPublishPageUrl(curUrl) && (await this.detectImageFileInputOnPage(page));
       if (curUrl && /^https?:\/\//i.test(curUrl)) {
         this.cloudBrowserLastUrl = curUrl;
       }
@@ -785,7 +841,7 @@ export class XhsCollector {
   }
 
   /**
-   * 打开云端远程交互浏览器（若此时正值监控巡检中，自动切入实时只读围观态并在巡检结束后解锁）
+   * 打开云端远程交互浏览器（若此时正在自动检查，自动切入实时观看状态并在检查结束后弹窗选择去向）
    */
   async openCloudBrowser(
     initialUrl?: string,
@@ -1127,6 +1183,9 @@ export class XhsCollector {
     }
   }
 
+  /**
+   * 将前端选中的本地图片通过内存直传至小红书图文发布页的文件上传框（全程不写入云服务器磁盘）。
+   */
   async uploadCloudBrowserFiles(
     files: CloudBrowserUploadFile[]
   ): Promise<{ ok: boolean; message: string; uploadedCount?: number; state: CloudBrowserState }> {
@@ -1144,7 +1203,7 @@ export class XhsCollector {
       };
     }
     if (!files || files.length === 0) {
-      return { ok: false, message: '请选择要上传的图片或视频文件', state: { ...this.cloudBrowserState } };
+      return { ok: false, message: '请选择要上传的图片', state: { ...this.cloudBrowserState } };
     }
     if (this.cloudBrowserActionLock) {
       return { ok: false, message: '浏览器正忙，请稍候重试', state: { ...this.cloudBrowserState } };
@@ -1156,33 +1215,15 @@ export class XhsCollector {
       if (!isCloudBrowserPublishPageUrl(page.url())) {
         return {
           ok: false,
-          message: '请先点击「去发帖」进入小红书创作者发布页后再上传图片',
+          message: '请先点击「发帖」进入图文发布页后再上传图片',
           state: { ...this.cloudBrowserState },
         };
       }
-      const selectors = [
-        'input[type="file"].upload-input',
-        'input[type="file"][accept*="image"]',
-        'input[type="file"][accept*="video"]',
-        'input[type="file"]',
-      ];
-      let targetInput: ReturnType<Page['locator']> | null = null;
-      for (const frame of [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame())]) {
-        for (const sel of selectors) {
-          const loc = frame.locator(sel).first();
-          const cnt = await loc.count().catch(() => 0);
-          if (cnt > 0) {
-            targetInput = loc;
-            break;
-          }
-        }
-        if (targetInput) break;
-      }
-
+      const targetInput = await this.findImageFileInputOnPage(page);
       if (!targetInput) {
         return {
           ok: false,
-          message: '当前页面未检测到文件上传入口，请先点上方「去发帖」进入创作者中心上传图文页后再试',
+          message: '当前页面未检测到图片上传入口，请先点击「发帖」并确认处于上传图文页后再试',
           state: { ...this.cloudBrowserState },
         };
       }
@@ -1197,12 +1238,12 @@ export class XhsCollector {
       }));
       await targetInput.setInputFiles(payload);
       await sleep(950);
-      await this.captureCloudBrowserFrame(page);
+      await this.captureCloudBrowserFrame(page, 52, true);
 
       const noteMsg =
         !allowMultiple && files.length > 1
           ? `当前上传框仅支持单图，已先上传第 1 张（${payload[0].name}），可再次上传其余图片`
-          : `已上传 ${payload.length} 个文件到云端页面，请在画面中继续编辑标题/正文并发布`;
+          : `已上传 ${payload.length} 张图片到页面，请在画面中继续编辑标题/正文并发布`;
       return {
         ok: true,
         message: noteMsg,

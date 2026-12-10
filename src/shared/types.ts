@@ -682,7 +682,7 @@ export interface CloudBrowserState {
   frameSeq: number;
   viewportWidth: number;
   viewportHeight: number;
-  /** 是否已进入小红书创作者发帖页且检测到文件上传框 */
+  /** 是否已进入小红书创作者图文发布页且检测到图片上传框（用于解锁「上传图片」按钮） */
   canUploadPost: boolean;
   updatedAt: string;
 }
