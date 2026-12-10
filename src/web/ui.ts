@@ -541,6 +541,14 @@ export function renderDashboardHtml(): string {
       background: var(--danger);
       box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.24);
     }
+    .cloud-strip.is-warn {
+      background: var(--warn-soft);
+      border-color: rgba(229, 169, 60, 0.36);
+    }
+    .cloud-strip.is-warn .cloud-strip-dot {
+      background: var(--warn);
+      box-shadow: 0 0 0 3px rgba(229, 169, 60, 0.24);
+    }
     .cloud-strip-actions {
       display: flex;
       align-items: center;
@@ -2054,6 +2062,7 @@ export function renderDashboardHtml(): string {
             <span id="cloudOnlineText">云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控</span>
           </div>
           <div class="cloud-strip-actions">
+            <button type="button" class="btn hidden" id="cloudExportCookieBtn" style="height:26px;font-size:12px;" onclick="exportCookies()">导出 Cookie</button>
             <button type="button" class="btn" id="cloudRestoreLocalBtn" style="height:26px;font-size:12px;" onclick="restoreLocalFromCloudStandby()">恢复本地</button>
             <button type="button" class="btn" style="height:26px;font-size:12px;" onclick="switchTab('settings')">云端同步</button>
           </div>
@@ -3259,16 +3268,21 @@ export function renderDashboardHtml(): string {
           authStrip.classList.add('hidden');
         }
 
-        // Cloud Online Standby Box (Green = standby, Red = user clicked「恢复本地」)
+        // Cloud Online Standby Box (Green = standby, Red = user clicked「恢复本地」, Amber = cloud PAUSED_AUTH)
         const cloudStrip = document.getElementById('cloudOnlineStrip');
         const cloudText = document.getElementById('cloudOnlineText');
         const cloudRestoreBtn = document.getElementById('cloudRestoreLocalBtn');
+        const cloudExportBtn = document.getElementById('cloudExportCookieBtn');
         if (cloudStrip) {
           if (st.cloudOnline && !st.isHeadlessServer) {
             const isOverridden = Boolean(st.cloudStandbyOverridden);
+            cloudStrip.classList.remove('is-warn');
             cloudStrip.classList.toggle('is-danger', isOverridden);
             if (cloudRestoreBtn) {
               cloudRestoreBtn.classList.toggle('hidden', isOverridden);
+            }
+            if (cloudExportBtn) {
+              cloudExportBtn.classList.add('hidden');
             }
             if (cloudText) {
               cloudText.textContent = isOverridden
@@ -3276,8 +3290,18 @@ export function renderDashboardHtml(): string {
                 : '云端服务器在线运行中 · 已自动停止本地定时监控与倒计时，避免两端同时运行触发风控';
             }
             cloudStrip.classList.remove('hidden');
-          } else {
+          } else if (!st.cloudOnline && st.cloudRemoteMode === 'PAUSED_AUTH' && !st.isHeadlessServer) {
             cloudStrip.classList.remove('is-danger');
+            cloudStrip.classList.add('is-warn');
+            if (cloudRestoreBtn) cloudRestoreBtn.classList.add('hidden');
+            if (cloudExportBtn) cloudExportBtn.classList.remove('hidden');
+            if (cloudText) {
+              cloudText.textContent =
+                '云端服务器因风控或登录失效已挂起 · 本地已自动放行，可在此继续监控，或点右侧「导出 Cookie」给云端恢复';
+            }
+            cloudStrip.classList.remove('hidden');
+          } else {
+            cloudStrip.classList.remove('is-danger', 'is-warn');
             cloudStrip.classList.add('hidden');
           }
         }
@@ -4760,7 +4784,9 @@ export function renderDashboardHtml(): string {
 
     async function exportCookies() {
       const btn = document.getElementById('exportCookieBtn');
+      const stripBtn = document.getElementById('cloudExportCookieBtn');
       if (btn) btn.disabled = true;
+      if (stripBtn) stripBtn.disabled = true;
       try {
         const res = await fetch('/api/actions/cookies/export').then(function(r) { return r.json(); });
         if (!res.ok || !res.cookies) {
@@ -4782,6 +4808,7 @@ export function renderDashboardHtml(): string {
         copyText(jsonText, '已下载并复制 ' + (res.cookieCount || res.cookies.length) + ' 条 Cookie');
       } finally {
         if (btn) btn.disabled = false;
+        if (stripBtn) stripBtn.disabled = false;
       }
     }
 

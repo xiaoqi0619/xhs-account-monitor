@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
 import {
+  orderNotesForInspection,
   parseImportedCookiesInput,
   selectNewCommentUsersForRedId,
   selectNotesToInspect,
@@ -580,6 +582,7 @@ async function runSelfTest(): Promise<void> {
         htmlBody.includes('cloudOnlineStrip') &&
         htmlBody.includes('cloudOnlineText') &&
         htmlBody.includes('cloudRestoreLocalBtn') &&
+        htmlBody.includes('cloudExportCookieBtn') &&
         htmlBody.includes('restoreLocalFromCloudStandby') &&
         htmlBody.includes('/api/actions/cloud-standby-reset') &&
         htmlBody.includes('autoCountdownFallback') &&
@@ -723,6 +726,32 @@ async function runSelfTest(): Promise<void> {
       knownNoteSnapshots: knownSnaps,
     });
     assert.equal(fullScanSel.inspectIds.size, 8, 'FULL_SCAN 应检查全部笔记');
+
+    // 6.4b 全量乱序访问校验：保留最新 2 篇在前，其余老笔记随机打乱且不修改原 catalog 顺序、不丢不重
+    const originalIdsBeforeShuffle = mockCatalog.map((n) => n.noteId);
+    const orderedFull = orderNotesForInspection(mockCatalog, fullScanSel.inspectIds, {
+      rng: () => 0,
+    });
+    assert.deepEqual(
+      mockCatalog.map((n) => n.noteId),
+      originalIdsBeforeShuffle,
+      'orderNotesForInspection 绝不能修改原 catalogNotes 数组顺序'
+    );
+    assert.deepEqual(
+      orderedFull.slice(0, 2).map((n) => n.noteId),
+      ['n_1', 'n_2'],
+      '全量乱序应优先保留最新前 2 篇笔记'
+    );
+    assert.deepEqual(
+      orderedFull.map((n) => n.noteId).sort(),
+      [...originalIdsBeforeShuffle].sort(),
+      '乱序后的待检列表必须与原集合完全一致，不丢不重'
+    );
+    assert.notDeepEqual(
+      orderedFull.slice(2).map((n) => n.noteId),
+      ['n_3', 'n_4', 'n_5', 'n_6', 'n_7', 'n_8'],
+      '非最新老笔记应被打乱顺序，不再死板顺序访问'
+    );
 
     // 6.5 高频 BURST_CHECK：变动帖 n_6 + 除变动帖外最新 4 篇 (n_1..n_4) = 5 篇
     const burstSel = selectNotesToInspect({
@@ -1684,10 +1713,8 @@ async function runSelfTest(): Promise<void> {
     const quietDayRes = runMidnightReconcileAndDailySummary(db, testConfig, '2099-05-02', {
       isNextDayVerified: false,
       overrideCheckNowIso: '2099-05-02T23:55:00.000Z',
-      emitPushEvent: false,
     });
     assert.equal(quietDayRes.report.hasActivity, false, '无事件巡检日应标记为无动静');
-    assert.equal(quietDayRes.events.length, 0, '静默生成复盘不应重复发推送事件');
     assert.ok(db.getDailyReport('2099-05-02', 'test_uid_001'), '无动静当日复盘也应存入本地库');
 
     const calData = buildMonthlyReviewCalendar(db, 'test_uid_001', '2099-05', '2099-05-10');
@@ -1732,11 +1759,18 @@ async function runSelfTest(): Promise<void> {
     assert.equal(quietDayRes.report.account.followsNet, 0, '无动静日净变化应为 0（不画箭头）');
 
     // 确认每日汇总已不再产生任何 DAILY_REPORT 推送事件
-    const noPushRecalc = runMidnightReconcileAndDailySummary(db, testConfig, '2099-05-01', {
+    const dailyEvBefore = db
+      .getRecentEvents(100, 'DAILY_REPORT', 'test_uid_001')
+      .length;
+    runMidnightReconcileAndDailySummary(db, testConfig, '2099-05-01', {
       isNextDayVerified: true,
       overrideCheckNowIso: '2099-05-02T00:02:00.000Z',
     });
-    assert.equal(noPushRecalc.events.length, 0, '每日汇总静默更新不应再生成任何每日推送事件');
+    assert.equal(
+      db.getRecentEvents(100, 'DAILY_REPORT', 'test_uid_001').length,
+      dailyEvBefore,
+      '每日汇总静默更新不应再生成任何每日推送事件'
+    );
 
     // 夜间模式消息推送开关校验
     const nightDt = new Date(2099, 5, 1, 2, 30, 0);
@@ -2116,9 +2150,13 @@ async function runSelfTest(): Promise<void> {
       headless: true,
     });
     let remoteServer13: ReturnType<typeof serve> | null = null;
+    let mockAuthServer13: ReturnType<typeof serve> | null = null;
     let localScheduler13: MonitorScheduler | null = null;
     let localOnlyScheduler13: MonitorScheduler | null = null;
     try {
+      // 让远端调度器进入正常监控态并停掉其测试期内部定时器，避免测试过程中真正拉起浏览器
+      remoteScheduler13.start();
+      remoteScheduler13.stop();
       const remoteApp13 = createWebApp(remoteDb13, remoteScheduler13);
       const remotePort13 = await new Promise<number>((resolve) => {
         remoteServer13 = serve(
@@ -2245,6 +2283,41 @@ async function runSelfTest(): Promise<void> {
       assert.notEqual(stRecovered.mode, 'PAUSED_CLOUD_ONLINE', '云端暂停后本地应自动退出待机态');
       assert.ok(stRecovered.nextRunAt !== null, '云端暂停后本地应自动恢复监控倒计时');
 
+      // 13.6b 云端触发风控/登录失效挂起（PAUSED_AUTH）或未配置目标（IDLE）时，本地必须放行，绝不能错判为云端在运行
+      let mockCloudMode13: string = 'PAUSED_AUTH';
+      const mockAuthApp13 = new Hono();
+      mockAuthApp13.get('/api/health', (c) =>
+        c.json({
+          ok: true,
+          status: 'up',
+          instanceId: 'mock-cloud-auth-paused',
+          schedulerMode: mockCloudMode13,
+        })
+      );
+      const mockAuthPort13 = await new Promise<number>((resolve) => {
+        mockAuthServer13 = serve(
+          { fetch: mockAuthApp13.fetch, hostname: '127.0.0.1', port: 0 },
+          (info) => resolve(info.port)
+        );
+      });
+      const mockAuthUrl13 = `http://127.0.0.1:${mockAuthPort13}`;
+      localScheduler13.reloadConfig({ ...testConfig, cloudSyncUrl: mockAuthUrl13 });
+      const probedAuthPaused = await localScheduler13.probeCloudServerStatus();
+      assert.equal(probedAuthPaused, false, '云端因风控/登录失效处于 PAUSED_AUTH 时绝不能锁死本地端');
+      const stAfterAuthPaused = localScheduler13.getStatus();
+      assert.equal(stAfterAuthPaused.cloudOnline, false);
+      assert.equal(stAfterAuthPaused.cloudRemoteMode, 'PAUSED_AUTH', '应保留云端 PAUSED_AUTH 状态供前端弹出提醒与导出 Cookie');
+      assert.notEqual(stAfterAuthPaused.mode, 'PAUSED_CLOUD_ONLINE', '云端风控停机时本地必须放行接管');
+
+      mockCloudMode13 = 'IDLE';
+      const probedRemoteIdle = await localScheduler13.probeCloudServerStatus();
+      assert.equal(probedRemoteIdle, false, '云端处于 IDLE（未配置目标）时不应锁死本地端');
+
+      mockCloudMode13 = 'NORMAL';
+      const probedBackNormal = await localScheduler13.probeCloudServerStatus();
+      assert.equal(probedBackNormal, true, '云端重新登录恢复 NORMAL 后本地应自动切回云端待机');
+      assert.equal(localScheduler13.getStatus().mode, 'PAUSED_CLOUD_ONLINE');
+
       // 13.7 纯本地用户（未配置 cloudSyncUrl）完全不受任何影响，且手动暂停后绝不重跑
       localOnlyScheduler13 = new MonitorScheduler(localOnlyDb13, {
         ...testConfig,
@@ -2266,6 +2339,9 @@ async function runSelfTest(): Promise<void> {
       remoteScheduler13.stop();
       if (remoteServer13) {
         await new Promise<void>((resolve) => remoteServer13!.close(() => resolve()));
+      }
+      if (mockAuthServer13) {
+        await new Promise<void>((resolve) => mockAuthServer13!.close(() => resolve()));
       }
       localDb13.close();
       localOnlyDb13.close();

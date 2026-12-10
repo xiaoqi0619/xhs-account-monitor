@@ -220,8 +220,11 @@ export class MonitorScheduler {
           );
           if (!isSelf && json.ok === true && json.status === 'up') {
             remoteMode = typeof json.schedulerMode === 'string' ? json.schedulerMode : null;
-            // 云端未手动暂停时均视为云端在线运行
-            online = remoteMode !== 'PAUSED_MANUAL';
+            // 云端处于手动暂停、风控/登录失效挂起或未设目标时均未在执行监控，本地应放行接管
+            online =
+              remoteMode !== 'PAUSED_MANUAL' &&
+              remoteMode !== 'PAUSED_AUTH' &&
+              remoteMode !== 'IDLE';
           }
         }
       } catch {
@@ -552,7 +555,8 @@ export class MonitorScheduler {
             ? '监控运行中，等待下次检查'
             : '尚未填写监控目标链接';
         }
-      }
+      },
+      wasPausedAuth
     );
     if (!res.ok) {
       this.progressTextBeforeQr = null;
@@ -870,10 +874,10 @@ export class MonitorScheduler {
       }
 
       if (collectRes.status === 'NEEDS_AUTH_OR_VERIFY') {
+        this.clearPatrolTimerAndCountdown();
         this.mode = 'PAUSED_AUTH';
         this.lastError = collectRes.reason || '需要扫码登录或完成人工安全验证';
         this.progressText = `已挂起：${this.lastError}`;
-        this.nextRunAt = null;
 
         this.db.recordPatrolRun({
           userId: targetUid || '',
@@ -906,8 +910,6 @@ export class MonitorScheduler {
 
       if (collectRes.status !== 'OK') {
         this.lastError = collectRes.reason || '采集异常';
-        this.mode = this.previousModeBeforeRun;
-        this.progressText = `本轮异常（将在下一周期自动重试）：${this.lastError}`;
         this.db.recordPatrolRun({
           userId: targetUid || '',
           runType: collectMode,
@@ -918,6 +920,14 @@ export class MonitorScheduler {
           errorMsg: this.lastError,
           startedAt,
         });
+        if (startedFromCloudStandby || (this.cloudOnline && !this.cloudStandbyOverridden)) {
+          this.clearPatrolTimerAndCountdown();
+          this.mode = 'PAUSED_CLOUD_ONLINE';
+          this.progressText = `手动检查异常（云端在线，本地继续待机）：${this.lastError}`;
+          return { ok: false, message: this.lastError };
+        }
+        this.mode = this.previousModeBeforeRun;
+        this.progressText = `本轮异常（将在下一周期自动重试）：${this.lastError}`;
         const retryDelayMs =
           collectMode === 'BASELINE'
             ? this.lastError.includes('占用')
@@ -962,7 +972,6 @@ export class MonitorScheduler {
       // 每次检查主页或笔记完成后，立即同步更新当日「每日汇总」与「复盘分析」本地存档
       runMidnightReconcileAndDailySummary(this.db, this.config, getLocalDateKey(), {
         isNextDayVerified: false,
-        emitPushEvent: false,
       });
       refreshAllReviewAnalyticsSnapshots(this.db, resolvedUid);
 
@@ -1156,7 +1165,14 @@ export class MonitorScheduler {
         !this.isRunningNow
       ) {
         this.progressText = `静默补齐昨日 ${needRefreshIds.length} 篇相关笔记的精确时间...`;
-        await this.runOnce('MIDNIGHT_RECONCILE', needRefreshIds);
+        const runRes = await this.runOnce('MIDNIGHT_RECONCILE', needRefreshIds);
+        if (!runRes.ok) {
+          // 补抓失败（如遇风控、网络超时或手动停止）时不提前写入 last_reconciled_date，待恢复后再补核
+          return {
+            ok: false,
+            message: runRes.message || `${targetDateKey} 精确时间补齐未完成，将稍后重试`,
+          };
+        }
       }
 
       const isNextDay = getLocalDateKey() > targetDateKey;
@@ -1164,7 +1180,7 @@ export class MonitorScheduler {
         this.db,
         this.config,
         targetDateKey,
-        { isNextDayVerified: isNextDay, emitPushEvent: false }
+        { isNextDayVerified: isNextDay }
       );
       return {
         ok: true,

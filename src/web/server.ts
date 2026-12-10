@@ -363,7 +363,6 @@ export function createWebApp(
       if (shouldAutoBuild) {
         const computed = runMidnightReconcileAndDailySummary(db, scheduler.getConfig(), dateKey, {
           isNextDayVerified: Boolean(report?.isNextDayVerified),
-          emitPushEvent: false,
         });
         report = computed.report;
       }

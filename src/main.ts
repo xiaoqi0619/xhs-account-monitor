@@ -69,11 +69,13 @@ async function bootstrap(): Promise<void> {
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
+      const localConsoleUrl = `http://localhost:${config.port}`;
       console.error(`\n[提示] 端口 ${config.port} 已被占用，说明监控系统可能已经在后台运行中！`);
       if (!isCloud) {
-        console.error(`正在为您直接打开控制台网页: ${dashboardUrl}\n`);
-        openBrowserUrl(dashboardUrl);
+        console.error(`正在为您直接打开本地控制台网页: ${localConsoleUrl}\n`);
+        openBrowserUrl(localConsoleUrl);
       }
+      scheduler.stop();
       db.close();
       process.exit(0);
     }

@@ -169,11 +169,9 @@ export function runMidnightReconcileAndDailySummary(
   opts?: {
     isNextDayVerified?: boolean;
     overrideCheckNowIso?: string;
-    emitPushEvent?: boolean;
   }
 ): {
   report: DailyAnalyticsReport;
-  events: MonitorEvent[];
 } {
   const checkedAt = opts?.overrideCheckNowIso || nowIso();
   const checkedNowMs = new Date(checkedAt).getTime();
@@ -548,7 +546,7 @@ export function runMidnightReconcileAndDailySummary(
     db.setMeta('last_reconciled_date', targetDateKey);
   }
 
-  return { report: reportDraft, events: [] };
+  return { report: reportDraft };
 }
 
 function reconcileNoteItem(

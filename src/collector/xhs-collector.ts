@@ -237,6 +237,33 @@ export function selectNotesToInspect(params: {
 }
 
 /**
+ * 为本轮待检查笔记生成更接近真人的访问顺序：
+ * - 保留最前面 1–2 篇最新/置顶帖优先查看，其余老笔记每次随机打乱顺序（不修改原 catalogNotes 顺序）
+ */
+export function orderNotesForInspection<T extends { noteId: string }>(
+  catalogNotes: T[],
+  inspectIds: Set<string>,
+  options?: { keepTopCount?: number; rng?: () => number }
+): T[] {
+  const selected = catalogNotes.filter((n) => inspectIds.has(n.noteId));
+  if (selected.length <= 2) return selected;
+
+  const defaultKeep = selected.length > 3 ? 2 : 1;
+  const keepTop = Math.max(0, Math.min(options?.keepTopCount ?? defaultKeep, selected.length));
+  const head = selected.slice(0, keepTop);
+  const tail = selected.slice(keepTop);
+  const rng = options?.rng || Math.random;
+
+  for (let i = tail.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = tail[i];
+    tail[i] = tail[j];
+    tail[j] = tmp;
+  }
+  return [...head, ...tail];
+}
+
+/**
  * 校验本地缓存，只挑选本轮评论中「本地库完全没有小红书号（且未标记 UNKNOWN）」的新评论者
  */
 export function selectNewCommentUsersForRedId(params: {
@@ -730,6 +757,22 @@ export class XhsCollector {
     }
   }
 
+  private async clearXhsCookies(context: BrowserContext): Promise<void> {
+    try {
+      const state = await context.storageState();
+      const keep = (state.cookies || []).filter((c) => {
+        const d = (c.domain || '').toLowerCase();
+        return !d.includes('xiaohongshu.com') && !d.includes('xhscdn.com');
+      });
+      await context.clearCookies();
+      if (keep.length > 0) {
+        await context.addCookies(keep);
+      }
+    } catch {
+      await context.clearCookies().catch(() => {});
+    }
+  }
+
   /**
    * 云端无头网页二维码扫码登录：在无桌面 Linux 服务器上截取小红书登录二维码推送至 Web 控制台扫码
    */
@@ -737,7 +780,8 @@ export class XhsCollector {
     maxWaitMinutes = 3,
     onProgress?: (msg: string) => void,
     onSuccess?: (nickname: string) => void,
-    onFinish?: (status: WebQrLoginState['status'], message: string) => void
+    onFinish?: (status: WebQrLoginState['status'], message: string) => void,
+    forceRelogin = false
   ): { ok: boolean; message: string } {
     if (this.webQrState.active) {
       return { ok: true, message: '网页扫码会话已在运行中' };
@@ -765,9 +809,14 @@ export class XhsCollector {
 
     void (async () => {
       let context: BrowserContext | null = null;
+      let loggedInNickname: string | null = null;
       try {
         onProgress?.('正在启动无头浏览器获取登录二维码...');
         context = await this.launchContext(false, true);
+        if (forceRelogin) {
+          // 触发风控/登录失效后重登：先清空旧的小红书 Cookie，避免 /explore 假已登录导致直接跳过扫码
+          await this.clearXhsCookies(context);
+        }
         const page = context.pages()[0] || (await context.newPage());
         this.activeQrPage = page;
         await page.goto('https://www.xiaohongshu.com/explore', {
@@ -776,7 +825,9 @@ export class XhsCollector {
         });
         await sleep(2200);
 
-        const initialCheck = await this.checkPageLoggedIn(page);
+        const initialCheck = forceRelogin
+          ? { loggedIn: false, nickname: '' }
+          : await this.checkPageLoggedIn(page);
         if (initialCheck.loggedIn) {
           this.webQrState = {
             active: false,
@@ -787,7 +838,7 @@ export class XhsCollector {
             updatedAt: nowIso(),
           };
           onProgress?.(this.webQrState.message);
-          onSuccess?.(initialCheck.nickname);
+          loggedInNickname = initialCheck.nickname;
           return;
         }
 
@@ -858,7 +909,7 @@ export class XhsCollector {
               updatedAt: nowIso(),
             };
             onProgress?.(this.webQrState.message);
-            onSuccess?.(check.nickname);
+            loggedInNickname = check.nickname;
             return;
           }
 
@@ -956,6 +1007,10 @@ export class XhsCollector {
           await context.close().catch(() => {});
         }
         browserBusy = false;
+        // 严格等待浏览器关闭落盘并释放 browserBusy 后再触发 resume 回调，避免抢锁冲突
+        if (loggedInNickname !== null) {
+          onSuccess?.(loggedInNickname);
+        }
         onFinish?.(this.webQrState.status, this.webQrState.message);
       }
     })();
@@ -1034,6 +1089,8 @@ export class XhsCollector {
     let context: BrowserContext | null = null;
     try {
       context = await this.launchContext(false, true);
+      // 先清空旧的失效/风控残留小红书 Cookie，再写入新导入的干净登录态
+      await this.clearXhsCookies(context);
       await context.addCookies(cookies);
       const page = context.pages()[0] || (await context.newPage());
       await page.goto('https://www.xiaohongshu.com/explore', {
@@ -1428,13 +1485,14 @@ export class XhsCollector {
         userPostedHasMore = initialProfileAndNotes.hasMore;
       }
 
-      // 4. 下拉加载作品目录：始终完整下拉到底部，确保每轮扫描账号全部笔记！
+      // 4. 下拉加载作品目录：真实鼠标滚轮变速无序下滑 + 偶尔回滑，完整加载账号全部笔记！
       const needFullScroll = !(
         options.mode === 'MIDNIGHT_RECONCILE' && Boolean(options.priorityInspectNoteIds?.length)
       );
       const maxScrollSteps = needFullScroll ? 180 : 6;
       let unchangedRounds = 0;
       let prevCount = apiNotesMap.size;
+      const profileMouseAnchor = await this.moveMouseIntoArea(page, null, options.signal);
 
       for (let step = 0; step < maxScrollSteps; step++) {
         if (options.signal?.aborted) {
@@ -1442,10 +1500,37 @@ export class XhsCollector {
         }
         if (!userPostedHasMore && step >= 1) break;
 
-        await page.evaluate(() => {
-          window.scrollBy({ top: Math.floor(window.innerHeight * 0.88), behavior: 'smooth' });
+        const scrollBefore = await page
+          .evaluate(() => ({ y: window.scrollY, vh: window.innerHeight || 820 }))
+          .catch(() => ({ y: 0, vh: 820 }));
+        const targetStepPx = Math.max(
+          320,
+          Math.floor(scrollBefore.vh * (0.48 + Math.random() * 0.52))
+        );
+        await this.humanWheelScroll(page, {
+          totalDeltaY: targetStepPx,
+          signal: options.signal,
+          allowBackScroll: step >= 1,
+          anchor: profileMouseAnchor,
         });
-        await sleepAbortable(randomBetween(950, 1650), options.signal);
+        if (options.signal?.aborted) {
+          return { status: 'ABORTED', reason: '已手动停止当前检查' };
+        }
+
+        // 若个别页面未响应顶层 wheel，兜底补一次随机幅度滚动确保能顺利到达底部
+        const scrollAfterY = await page.evaluate(() => window.scrollY).catch(() => scrollBefore.y);
+        if (scrollAfterY <= scrollBefore.y + 20) {
+          const fallbackPx = Math.max(300, Math.floor(scrollBefore.vh * (0.55 + Math.random() * 0.35)));
+          await page
+            .evaluate((dy: number) => {
+              window.scrollBy({ top: dy, behavior: 'smooth' });
+            }, fallbackPx)
+            .catch(() => {});
+        }
+
+        const pauseMs =
+          Math.random() < 0.16 ? randomBetween(1900, 2900) : randomBetween(850, 1750);
+        await sleepAbortable(pauseMs, options.signal);
         if (options.signal?.aborted) {
           return { status: 'ABORTED', reason: '已手动停止当前检查' };
         }
@@ -1530,11 +1615,12 @@ export class XhsCollector {
       });
       const inspectIds = selection.inspectIds;
 
-      // 6. 逐篇访问选中的笔记详情（轻量/夜间主页无变动时为 0 篇，只刷主页 1 页即结束）
+      // 6. 逐篇访问选中的笔记详情（保留最新 1–2 篇在前，其余老笔记随机打乱顺序，避免每次死板顺序扫帖）
       const noteComments = new Map<string, NoteCommentsResult>();
       const confirmedUnavailableNoteIds: string[] = [];
+      const orderedNotesToInspect = orderNotesForInspection(catalogNotes, inspectIds);
       let idx = 0;
-      const totalToInspect = Array.from(inspectIds).filter((id) => apiNotesMap.has(id)).length;
+      const totalToInspect = orderedNotesToInspect.length;
 
       if (totalToInspect === 0) {
         options.onProgress?.(
@@ -1548,11 +1634,10 @@ export class XhsCollector {
         );
       }
 
-      for (const note of catalogNotes) {
+      for (const note of orderedNotesToInspect) {
         if (options.signal?.aborted) {
           return { status: 'ABORTED', reason: '已手动停止当前检查' };
         }
-        if (!inspectIds.has(note.noteId)) continue;
         idx++;
         options.onProgress?.(
           `正在检查笔记 (${idx}/${totalToInspect})：《${note.title || note.noteId}》`
@@ -1567,10 +1652,11 @@ export class XhsCollector {
           options.mode === 'BASELINE' ||
             options.mode === 'FULL_SCAN' ||
             options.mode === 'MIDNIGHT_RECONCILE' ||
-            selection.escalatedToFull
+            selection.escalatedToFull,
+          options.signal
         );
 
-        if (options.signal?.aborted) {
+        if (detailRes.aborted || options.signal?.aborted) {
           return { status: 'ABORTED', reason: '已手动停止当前检查' };
         }
 
@@ -1628,7 +1714,7 @@ export class XhsCollector {
         options.onProgress?.(
           `正在补充新评论者的小红书号 (${i + 1}/${usersToQuery.length})...`
         );
-        const redRes = await this.fetchCommentUserRedId(page, uid, tok);
+        const redRes = await this.fetchCommentUserRedId(page, uid, tok, options.signal);
         if (options.signal?.aborted) {
           return { status: 'ABORTED', reason: '已手动停止当前检查' };
         }
@@ -1669,7 +1755,7 @@ export class XhsCollector {
             return { status: 'ABORTED', reason: '已手动停止当前检查' };
           }
           options.onProgress?.(`正在核验消失笔记状态 (${missingId})...`);
-          const check = await this.verifyMissingNoteUnavailable(page, missingId);
+          const check = await this.verifyMissingNoteUnavailable(page, missingId, options.signal);
           if (options.signal?.aborted) {
             return { status: 'ABORTED', reason: '已手动停止当前检查' };
           }
@@ -2056,29 +2142,204 @@ export class XhsCollector {
     });
   }
 
+  private async moveMouseIntoArea(
+    page: Page,
+    area?: { x: number; y: number; width: number; height: number } | null,
+    signal?: AbortSignal
+  ): Promise<{ x: number; y: number } | null> {
+    if (signal?.aborted) return null;
+    try {
+      const vp = page.viewportSize() || { width: 1366, height: 860 };
+      const box = area && area.width >= 40 && area.height >= 40
+        ? area
+        : {
+            x: Math.floor(vp.width * 0.28),
+            y: Math.floor(vp.height * 0.26),
+            width: Math.floor(vp.width * 0.44),
+            height: Math.floor(vp.height * 0.46),
+          };
+      const targetX = Math.max(
+        10,
+        Math.min(vp.width - 10, Math.round(box.x + box.width * (0.22 + Math.random() * 0.56)))
+      );
+      const targetY = Math.max(
+        10,
+        Math.min(vp.height - 10, Math.round(box.y + box.height * (0.22 + Math.random() * 0.56)))
+      );
+      await page.mouse.move(targetX, targetY, { steps: randomBetween(5, 12) });
+      return { x: targetX, y: targetY };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 模拟真人滚轮变速无序下滑（支持偶尔回滚微看、分次滚轮脉冲与鼠标微移），全过程支持 AbortSignal 秒停
+   */
+  private async humanWheelScroll(
+    page: Page,
+    params: {
+      totalDeltaY: number;
+      signal?: AbortSignal;
+      allowBackScroll?: boolean;
+      anchor?: { x: number; y: number } | null;
+    }
+  ): Promise<void> {
+    const { totalDeltaY, signal, allowBackScroll = false, anchor } = params;
+    if (signal?.aborted) return;
+
+    try {
+      // 偶尔先轻微向上回滚一点（模拟真人看图/看评论时往回扫两眼），再继续向下浏览
+      if (allowBackScroll && Math.random() < 0.22) {
+        const backTotal = randomBetween(110, 260);
+        const backTicks = randomBetween(1, 2);
+        let backRemain = backTotal;
+        for (let i = 0; i < backTicks; i++) {
+          if (signal?.aborted) return;
+          const tick =
+            i === backTicks - 1
+              ? backRemain
+              : Math.max(40, Math.round(backRemain * (0.4 + Math.random() * 0.35)));
+          backRemain -= tick;
+          await page.mouse.wheel(0, -tick);
+          await sleepAbortable(randomBetween(60, 150), signal);
+        }
+        await sleepAbortable(randomBetween(320, 780), signal);
+        if (signal?.aborted) return;
+      }
+
+      // 将总下滑幅度拆成 2–5 次不均匀的真实滚轮脉冲
+      const ticks = randomBetween(2, 5);
+      let remaining = Math.max(80, Math.round(totalDeltaY));
+      for (let i = 0; i < ticks; i++) {
+        if (signal?.aborted) return;
+        const chunk =
+          i === ticks - 1
+            ? remaining
+            : Math.max(
+                45,
+                Math.min(
+                  remaining - (ticks - 1 - i) * 35,
+                  Math.round((remaining / (ticks - i)) * (0.65 + Math.random() * 0.7))
+                )
+              );
+        remaining -= chunk;
+        await page.mouse.wheel(0, chunk);
+        if (anchor && Math.random() < 0.32) {
+          const jitterX = Math.max(10, anchor.x + randomBetween(-22, 22));
+          const jitterY = Math.max(10, anchor.y + randomBetween(-16, 16));
+          await page.mouse.move(jitterX, jitterY, { steps: randomBetween(2, 4) }).catch(() => {});
+        }
+        await sleepAbortable(randomBetween(55, 185), signal);
+      }
+    } catch {
+      // 页面在中断停止时关闭会抛出异常，由外层 signal.aborted 统一接管
+    }
+  }
+
+  private async getNoteScrollerArea(
+    page: Page
+  ): Promise<{ x: number; y: number; width: number; height: number } | null> {
+    try {
+      const box = await page
+        .locator('.note-scroller, .interaction-container')
+        .first()
+        .boundingBox({ timeout: 800 });
+      if (box && box.width >= 60 && box.height >= 80) {
+        return box;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 笔记详情页轻度拟人只读浏览：自然移动鼠标、多图笔记略作停顿、正文/评论区小幅无序滚轮阅读（绝不执行任何点赞/收藏/评论操作）
+   */
+  private async performHumanNoteReading(
+    page: Page,
+    imageCount: number,
+    signal?: AbortSignal
+  ): Promise<{ x: number; y: number } | null> {
+    if (signal?.aborted) return null;
+    try {
+      const vp = page.viewportSize() || { width: 1366, height: 860 };
+      // 1. 先把鼠标自然移到图文预览区域，多图笔记稍作停留
+      const mediaBox = await page
+        .locator('.media-container, .swiper-wrapper, .note-slider')
+        .first()
+        .boundingBox({ timeout: 600 })
+        .catch(() => null);
+      await this.moveMouseIntoArea(
+        page,
+        mediaBox || {
+          x: Math.floor(vp.width * 0.16),
+          y: Math.floor(vp.height * 0.2),
+          width: Math.floor(vp.width * 0.34),
+          height: Math.floor(vp.height * 0.56),
+        },
+        signal
+      );
+      if (signal?.aborted) return null;
+      if (imageCount >= 2) {
+        await sleepAbortable(randomBetween(650, 1450), signal);
+        if (signal?.aborted) return null;
+      } else {
+        await sleepAbortable(randomBetween(260, 620), signal);
+        if (signal?.aborted) return null;
+      }
+
+      // 2. 将鼠标移到右侧正文与评论滚动区，轻度无序下滑浏览（偶尔回滚）
+      const scrollerArea = await this.getNoteScrollerArea(page);
+      const scrollerAnchor = await this.moveMouseIntoArea(page, scrollerArea, signal);
+      if (signal?.aborted) return scrollerAnchor;
+
+      const lightScrollRounds = Math.random() < 0.45 ? 2 : 1;
+      for (let r = 0; r < lightScrollRounds; r++) {
+        if (signal?.aborted) return scrollerAnchor;
+        await this.humanWheelScroll(page, {
+          totalDeltaY: randomBetween(160, 380),
+          signal,
+          allowBackScroll: r >= 1,
+          anchor: scrollerAnchor,
+        });
+        await sleepAbortable(randomBetween(380, 920), signal);
+      }
+      return scrollerAnchor;
+    } catch {
+      return null;
+    }
+  }
+
   private async inspectSingleNote(
     page: Page,
     baseNote: NoteSnapshot,
     apiNoteDetailMap: Map<string, Partial<NoteSnapshot>>,
     apiCommentsByNote: Map<string, Map<string, CommentSnapshot>>,
     rootCommentHasMoreMap: Map<string, boolean>,
-    deepScrollAllComments: boolean
+    deepScrollAllComments: boolean,
+    signal?: AbortSignal
   ): Promise<{
+    aborted?: boolean;
     authBlocked?: boolean;
     unavailable?: boolean;
     reason?: string;
     updatedNote?: NoteSnapshot;
     commentsResult?: NoteCommentsResult;
   }> {
+    if (signal?.aborted) return { aborted: true };
     const tokenPart = baseNote.xsecToken
       ? `?xsec_token=${encodeURIComponent(baseNote.xsecToken)}&xsec_source=pc_user`
       : '';
     const detailUrl = `https://www.xiaohongshu.com/explore/${baseNote.noteId}${tokenPart}`;
 
     await page.goto(detailUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
-    await sleep(randomBetween(1600, 2600));
+    await sleepAbortable(randomBetween(1500, 2500), signal);
+    if (signal?.aborted) return { aborted: true };
 
     const gate = await this.checkAuthOrCaptchaGate(page);
+    if (signal?.aborted) return { aborted: true };
     if (gate.blocked) {
       return { authBlocked: true, reason: gate.reason };
     }
@@ -2172,16 +2433,46 @@ export class XhsCollector {
     if (domDetail.unavailable) {
       return { unavailable: true };
     }
+    if (signal?.aborted) return { aborted: true };
 
-    // 滚动评论区并展开「展开 X 条回复」子评论
+    // 进笔记详情页后的轻度拟人阅读（鼠标移入图文区 + 多图稍作停顿 + 正文/评论区小幅无序滚轮浏览）
+    const scrollerAnchor = await this.performHumanNoteReading(
+      page,
+      (domDetail.imageUrls || []).length,
+      signal
+    );
+    if (signal?.aborted) return { aborted: true };
+
+    // 用真实滚轮变速无序滚动评论区并展开「展开 X 条回复」子评论
     const maxCommentScrolls = deepScrollAllComments ? 35 : 8;
     for (let s = 0; s < maxCommentScrolls; s++) {
-      const scrollState = await page.evaluate(() => {
+      if (signal?.aborted) return { aborted: true };
+      const topBefore = await page
+        .evaluate(() => {
+          const scroller =
+            (document.querySelector('.note-scroller, .interaction-container') as HTMLElement | null) ||
+            document.scrollingElement ||
+            document.documentElement;
+          return scroller.scrollTop;
+        })
+        .catch(() => 0);
+
+      await this.humanWheelScroll(page, {
+        totalDeltaY: randomBetween(420, 860),
+        signal,
+        allowBackScroll: s >= 1,
+        anchor: scrollerAnchor,
+      });
+      if (signal?.aborted) return { aborted: true };
+
+      const scrollState = await page.evaluate((prevTop: number) => {
         const scroller =
           (document.querySelector('.note-scroller, .interaction-container') as HTMLElement | null) ||
           document.scrollingElement ||
           document.documentElement;
-        scroller.scrollTop += 750;
+        if (scroller.scrollTop <= prevTop + 15) {
+          scroller.scrollTop += Math.floor(460 + Math.random() * 360);
+        }
 
         // 自动点击可见的「展开更多回复」按钮（每次最多点3个，避免过快）
         const showMoreBtns = Array.from(
@@ -2199,9 +2490,10 @@ export class XhsCollector {
 
         const endMarker = document.querySelector('.end-container, .no-comments-text');
         return { clicked, hasEndMarker: Boolean(endMarker) };
-      });
+      }, topBefore);
 
-      await sleep(randomBetween(700, 1200));
+      await sleepAbortable(randomBetween(680, 1420), signal);
+      if (signal?.aborted) return { aborted: true };
 
       const apiHasMore = rootCommentHasMoreMap.get(baseNote.noteId);
       if (scrollState.hasEndMarker && scrollState.clicked === 0) break;
@@ -2380,8 +2672,10 @@ export class XhsCollector {
   private async fetchCommentUserRedId(
     page: Page,
     userId: string,
-    xsecToken?: string
+    xsecToken?: string,
+    signal?: AbortSignal
   ): Promise<{ redId?: string; authBlocked?: boolean; notFound?: boolean }> {
+    if (signal?.aborted) return {};
     try {
       const query = xsecToken
         ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_comment`
@@ -2390,7 +2684,8 @@ export class XhsCollector {
         waitUntil: 'domcontentloaded',
         timeout: 20_000,
       });
-      await sleep(randomBetween(900, 1400));
+      await sleepAbortable(randomBetween(900, 1400), signal);
+      if (signal?.aborted) return {};
 
       const gate = await this.checkAuthOrCaptchaGate(page);
       if (gate.blocked) {
@@ -2437,14 +2732,17 @@ export class XhsCollector {
 
   private async verifyMissingNoteUnavailable(
     page: Page,
-    noteId: string
+    noteId: string,
+    signal?: AbortSignal
   ): Promise<'UNAVAILABLE' | 'ALIVE' | 'UNKNOWN'> {
+    if (signal?.aborted) return 'UNKNOWN';
     try {
       await page.goto(`https://www.xiaohongshu.com/explore/${noteId}`, {
         waitUntil: 'domcontentloaded',
         timeout: 20_000,
       });
-      await sleep(1200);
+      await sleepAbortable(1200, signal);
+      if (signal?.aborted) return 'UNKNOWN';
       if (page.url().includes('/404')) return 'UNAVAILABLE';
       const unavailable = await page.evaluate(() => {
         const txt = document.body?.innerText || '';
