@@ -811,7 +811,14 @@ export class XhsCollector {
           .goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
           .catch(() => {});
       }
-      await this.captureCloudBrowserFrame(this.cloudBrowserPage);
+      await this.cloudBrowserPage
+        .evaluate(() => {
+          window.scrollTo(0, 0);
+          document.documentElement.scrollTop = 0;
+          if (document.body) document.body.scrollTop = 0;
+        })
+        .catch(() => {});
+      await this.captureCloudBrowserFrame(this.cloudBrowserPage, 52, true);
       return {
         ok: true,
         message: '云端浏览器已就绪',
@@ -898,6 +905,13 @@ export class XhsCollector {
         this.cloudBrowserPage = page;
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
         await sleep(1000);
+        await page
+          .evaluate(() => {
+            window.scrollTo(0, 0);
+            document.documentElement.scrollTop = 0;
+            if (document.body) document.body.scrollTop = 0;
+          })
+          .catch(() => {});
 
         if (this.cloudBrowserYieldRequested || !this.cloudBrowserOpenRequested) {
           await this.releaseInteractiveCloudBrowserContext();
@@ -1951,6 +1965,7 @@ export class XhsCollector {
       const apiNoteDetailMap = new Map<string, Partial<NoteSnapshot>>();
       const apiCommentsByNote = new Map<string, Map<string, CommentSnapshot>>();
       const rootCommentHasMoreMap = new Map<string, boolean>();
+      const unexpandedSubCommentRootsByNote = new Map<string, Set<string>>();
       let userPostedHasMore = true;
       let userPostedResponseSeen = false;
 
@@ -2081,17 +2096,42 @@ export class XhsCollector {
             if (url.includes('/api/sns/web/v2/comment/page') && queryNoteId) {
               rootCommentHasMoreMap.set(queryNoteId, Boolean(json?.data?.has_more));
             }
+            if (
+              url.includes('/api/sns/web/v2/comment/sub/page') &&
+              queryNoteId &&
+              queryRootId &&
+              json?.data?.has_more === false
+            ) {
+              unexpandedSubCommentRootsByNote.get(queryNoteId)?.delete(queryRootId);
+            }
             for (const rawC of json?.data?.comments || []) {
+              const isSubPage = url.includes('/sub/page');
               const parsed = parseApiCommentItem(
                 rawC,
                 queryNoteId,
-                url.includes('/sub/page') ? queryRootId : null
+                isSubPage ? queryRootId : null
               );
               if (parsed.root && parsed.root.noteId) {
                 const bucket = ensureCommentBucket(parsed.root.noteId);
                 bucket.set(parsed.root.commentId, parsed.root);
                 for (const sub of parsed.subs) {
                   bucket.set(sub.commentId, sub);
+                }
+                if (!isSubPage) {
+                  const subCount = parseXhsCount(
+                    rawC.sub_comment_count ?? rawC.subCommentCount ?? 0
+                  ).num;
+                  const subHasMore =
+                    Boolean(rawC.sub_comment_has_more ?? rawC.subCommentHasMore) ||
+                    subCount > parsed.subs.length;
+                  if (subHasMore) {
+                    let pendingSet = unexpandedSubCommentRootsByNote.get(parsed.root.noteId);
+                    if (!pendingSet) {
+                      pendingSet = new Set();
+                      unexpandedSubCommentRootsByNote.set(parsed.root.noteId, pendingSet);
+                    }
+                    pendingSet.add(parsed.root.commentId);
+                  }
                 }
               }
             }
@@ -2342,6 +2382,7 @@ export class XhsCollector {
           apiNoteDetailMap,
           apiCommentsByNote,
           rootCommentHasMoreMap,
+          unexpandedSubCommentRootsByNote,
           options.mode === 'BASELINE' ||
             options.mode === 'FULL_SCAN' ||
             options.mode === 'MIDNIGHT_RECONCILE' ||
@@ -3022,6 +3063,7 @@ export class XhsCollector {
     apiNoteDetailMap: Map<string, Partial<NoteSnapshot>>,
     apiCommentsByNote: Map<string, Map<string, CommentSnapshot>>,
     rootCommentHasMoreMap: Map<string, boolean>,
+    unexpandedSubCommentRootsByNote: Map<string, Set<string>>,
     deepScrollAllComments: boolean,
     signal?: AbortSignal
   ): Promise<{
@@ -3178,30 +3220,38 @@ export class XhsCollector {
           scroller.scrollTop += Math.floor(460 + Math.random() * 360);
         }
 
-        // 自动点击可见的「展开更多回复」按钮（每次最多点3个，避免过快）
+        // 自动点击可见的「展开更多回复 / 展开折叠评论」按钮（每次最多点 3 个，避免过快；严禁点击「收起」）
         const showMoreBtns = Array.from(
-          document.querySelectorAll('.show-more, [class*="show-more"]')
+          document.querySelectorAll('.show-more, [class*="show-more"], [class*="fold"]')
         ) as HTMLElement[];
+        const isExpandText = (txt: string) => {
+          if (!txt || txt.includes('收起')) return false;
+          return (
+            (txt.includes('展开') &&
+              (txt.includes('回复') || txt.includes('评论') || txt.includes('更多') || txt.includes('条'))) ||
+            txt.includes('查看折叠') ||
+            txt.includes('被折叠')
+          );
+        };
+        const expandableBtns = showMoreBtns.filter((btn) => isExpandText((btn.textContent || '').trim()));
         let clicked = 0;
-        for (const btn of showMoreBtns) {
-          const txt = btn.textContent || '';
-          if ((txt.includes('展开') && txt.includes('回复')) || txt.includes('展开更多')) {
-            btn.click();
-            clicked++;
-            if (clicked >= 3) break;
-          }
+        for (const btn of expandableBtns) {
+          btn.click();
+          clicked++;
+          if (clicked >= 3) break;
         }
+        const remainingExpandBtns = Math.max(0, expandableBtns.length - clicked);
 
         const endMarker = document.querySelector('.end-container, .no-comments-text');
-        return { clicked, hasEndMarker: Boolean(endMarker) };
+        return { clicked, remainingExpandBtns, hasEndMarker: Boolean(endMarker) };
       }, topBefore);
 
       await sleepAbortable(randomBetween(680, 1420), signal);
       if (signal?.aborted) return { aborted: true };
 
       const apiHasMore = rootCommentHasMoreMap.get(baseNote.noteId);
-      if (scrollState.hasEndMarker && scrollState.clicked === 0) break;
-      if (apiHasMore === false && scrollState.clicked === 0 && s >= 1) break;
+      if (scrollState.hasEndMarker && scrollState.clicked === 0 && scrollState.remainingExpandBtns === 0) break;
+      if (apiHasMore === false && scrollState.clicked === 0 && scrollState.remainingExpandBtns === 0 && s >= 1) break;
     }
 
     // 从 DOM 补充每条评论的页面渲染时间文本（如「昨天 21:40」/「12分钟前」）与主页链接中的 xsec_token
@@ -3279,7 +3329,19 @@ export class XhsCollector {
       const hasEndMarker = Boolean(
         document.querySelector('.end-container, .no-comments-text, .no-comments')
       );
-      return { noteId, list, hasEndMarker };
+      const unexpandedFoldButtons = Array.from(
+        document.querySelectorAll('.show-more, [class*="show-more"], [class*="fold"]')
+      ).filter((el) => {
+        const txt = (el.textContent || '').trim();
+        if (!txt || txt.includes('收起')) return false;
+        return (
+          (txt.includes('展开') &&
+            (txt.includes('回复') || txt.includes('评论') || txt.includes('更多') || txt.includes('条'))) ||
+          txt.includes('查看折叠') ||
+          txt.includes('被折叠')
+        );
+      }).length;
+      return { noteId, list, hasEndMarker, unexpandedFoldButtons };
     }, baseNote.noteId);
 
     // 合并网络 API 拦截评论与 DOM 渲染时间文本
@@ -3357,11 +3419,16 @@ export class XhsCollector {
     };
 
     const apiRootHasMore = rootCommentHasMoreMap.get(baseNote.noteId);
-    const isComplete =
+    const pendingSubRoots = unexpandedSubCommentRootsByNote.get(baseNote.noteId)?.size || 0;
+    const hasUnexpandedFolded = domComments.unexpandedFoldButtons > 0 || pendingSubRoots > 0;
+    const rootReachedEnd =
       updatedNote.commentNum === 0 ||
       domComments.hasEndMarker ||
       apiRootHasMore === false ||
       bucket.size >= updatedNote.commentNum;
+    const isComplete =
+      updatedNote.commentNum === 0 ||
+      (rootReachedEnd && !hasUnexpandedFolded);
 
     return {
       updatedNote,

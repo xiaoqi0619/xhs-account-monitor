@@ -2147,6 +2147,182 @@ async function runSelfTest(): Promise<void> {
         1,
         '同图 CDN 签名误报的 NOTE_EDITED 对比记录必须被自动清除，仅保留 1 条真实改文对比'
       );
+
+      // 12.4 折叠老评论防误报回归（建档前折叠老评首次露头静默补录 + 折叠漏返不误报删评 + 真实删评照常精准检出）
+      const foldedNoteBase = {
+        noteId: 'edit_n1',
+        xsecToken: 'tok_e1',
+        title: '普通日常',
+        desc: '原文内容\n第二行（已补充新想法）',
+        noteType: 'normal',
+        publishedAt: new Date(2099, 5, 1, 12, 0, 0).getTime(),
+        updatedAt: realEditMs,
+        renderedTimeText: '编辑于 11:42 上海',
+        ipLocation: '上海',
+        likedRaw: '5',
+        likedNum: 5,
+        collectedRaw: '1',
+        collectedNum: 1,
+        commentRaw: '3',
+        commentNum: 3,
+        coverUrl: 'https://sns-webpic-qc.xhscdn.com/209907101200/sig4/same_img_key_1!nd_dft_wlteh_webp_3',
+        imageUrls: [
+          'https://sns-webpic-qc.xhscdn.com/209907101200/sig4/same_img_key_1!nd_dft_wlteh_webp_3',
+        ],
+        detailLoaded: true,
+      };
+      // 先同步两条建档前就存在的历史折叠老评论（发表于 2099-06-05，远早于 2099-07-10 建档时间）
+      const tFold1 = new Date(2099, 6, 10, 12, 30, 0).toISOString();
+      const foldBackfillRes = await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [foldedNoteBase],
+          noteComments: new Map([
+            [
+              'edit_n1',
+              {
+                noteId: 'edit_n1',
+                isComplete: true,
+                comments: [
+                  {
+                    commentId: 'c_folded_old_1',
+                    noteId: 'edit_n1',
+                    parentId: null,
+                    userId: 'u_f1',
+                    nickname: '折叠老评A',
+                    userAvatar: '',
+                    targetNickname: '',
+                    content: '很久以前的折叠评论1',
+                    createdAt: new Date(2099, 5, 5, 10, 0, 0).getTime(),
+                    renderedTimeText: '06-05',
+                    ipLocation: '上海',
+                    likeCountRaw: '0',
+                  },
+                  {
+                    commentId: 'c_folded_old_2',
+                    noteId: 'edit_n1',
+                    parentId: null,
+                    userId: 'u_f2',
+                    nickname: '折叠老评B',
+                    userAvatar: '',
+                    targetNickname: '',
+                    content: '很久以前的折叠评论2',
+                    createdAt: new Date(2099, 5, 6, 11, 0, 0).getTime(),
+                    renderedTimeText: '06-06',
+                    ipLocation: '广东',
+                    likeCountRaw: '0',
+                  },
+                ],
+              },
+            ],
+          ]),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tFold1 }
+      );
+      assert.equal(
+        foldBackfillRes.events.filter((e) => e.eventType === 'NEW_COMMENT').length,
+        0,
+        '建档前就存在的折叠老评论首次被抓到时必须静默补录，绝不误报新增评论'
+      );
+      assert.equal(editDb.getCommentsByNote('edit_n1').length, 2, '静默补录的折叠老评论应正常入库保存');
+
+      // 下一轮：平台总评论数依然是 3（未减少），但网页端又把 c_folded_old_2 折叠藏起来只返回 1 条 -> 绝不能误报删评
+      const tFold2 = new Date(2099, 6, 10, 13, 0, 0).toISOString();
+      const foldOmitRes = await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [foldedNoteBase],
+          noteComments: new Map([
+            [
+              'edit_n1',
+              {
+                noteId: 'edit_n1',
+                isComplete: true,
+                comments: [
+                  {
+                    commentId: 'c_folded_old_1',
+                    noteId: 'edit_n1',
+                    parentId: null,
+                    userId: 'u_f1',
+                    nickname: '折叠老评A',
+                    userAvatar: '',
+                    targetNickname: '',
+                    content: '很久以前的折叠评论1',
+                    createdAt: new Date(2099, 5, 5, 10, 0, 0).getTime(),
+                    renderedTimeText: '06-05',
+                    ipLocation: '上海',
+                    likeCountRaw: '0',
+                  },
+                ],
+              },
+            ],
+          ]),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tFold2 }
+      );
+      assert.equal(
+        foldOmitRes.events.filter((e) => e.eventType === 'COMMENT_DELETED').length,
+        0,
+        '平台总评论数未减少且存在缺口时，被折叠未返回的旧评论绝不能误报为删除评论'
+      );
+      assert.equal(
+        editDb.getComment('c_folded_old_2')?.status,
+        'ACTIVE',
+        '被折叠临时未返回的旧评论必须保持 ACTIVE'
+      );
+
+      // 再下一轮：平台总评论数从 3 真正降到 2，且 c_folded_old_2 仍消失 -> 必须精准检出真实删评
+      const tFold3 = new Date(2099, 6, 10, 13, 30, 0).toISOString();
+      const realDelWithFoldedRes = await processCollectResult(
+        {
+          status: 'OK',
+          isFullCatalogScan: true,
+          profile: editProfile,
+          notes: [{ ...foldedNoteBase, commentRaw: '2', commentNum: 2 }],
+          noteComments: new Map([
+            [
+              'edit_n1',
+              {
+                noteId: 'edit_n1',
+                isComplete: true,
+                comments: [
+                  {
+                    commentId: 'c_folded_old_1',
+                    noteId: 'edit_n1',
+                    parentId: null,
+                    userId: 'u_f1',
+                    nickname: '折叠老评A',
+                    userAvatar: '',
+                    targetNickname: '',
+                    content: '很久以前的折叠评论1',
+                    createdAt: new Date(2099, 5, 5, 10, 0, 0).getTime(),
+                    renderedTimeText: '06-05',
+                    ipLocation: '上海',
+                    likeCountRaw: '0',
+                  },
+                ],
+              },
+            ],
+          ]),
+        },
+        editDb,
+        editCfg,
+        { skipMediaDownload: true, overrideNowIso: tFold3 }
+      );
+      assert.equal(
+        realDelWithFoldedRes.events.filter((e) => e.eventType === 'COMMENT_DELETED').length,
+        1,
+        '即使帖子另有一条永久折叠评论，当总评论数真实下降时仍必须精准检测真实删除评论'
+      );
+      assert.equal(editDb.getComment('c_folded_old_2')?.status, 'DELETED');
     } finally {
       editDb.close();
       cleanupPaths.push(
@@ -2154,7 +2330,7 @@ async function runSelfTest(): Promise<void> {
         path.join(LOGS_DIR, 'comparisons-2099-07-10.jsonl')
       );
     }
-    console.log('✓ [通过] 12. 防误报改文回归测试（同图 CDN 签名去重 + 建档前历史编辑静默回填 + 真实编辑精准记录）');
+    console.log('✓ [通过] 12. 防误报回归测试（同图改文去重 + 历史编辑回填 + 折叠老评论防误报新增与删评）');
 
     // ------------------------------------------------------------------
     // 测试 13：云端在线时本地自动待机（不启动全量检查、停止一切自动倒计时、手动检查防风控二次确认、云端下线自动兜底）

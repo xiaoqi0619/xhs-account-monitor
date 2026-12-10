@@ -1185,8 +1185,20 @@ export async function processCollectResult(
         parentNote.verifiedPublishMs ??
         parentNote.publishedAt ??
         new Date(parentNote.firstSeenAt).getTime();
+      const noteExistedBeforeRun = Boolean(existing);
+      const prevNoteCommentNum = existing ? existing.commentNum : null;
+      const existingNoteFirstSeenMs = existing ? Date.parse(existing.firstSeenAt) : NaN;
+      const existingCommentsBeforeRun = db.getCommentsByNote(note.noteId);
+      let lastPriorCommentScanMs: number | null = null;
+      for (const sc of existingCommentsBeforeRun) {
+        const ms = Date.parse(sc.lastSeenAt);
+        if (Number.isFinite(ms) && (lastPriorCommentScanMs === null || ms > lastPriorCommentScanMs)) {
+          lastPriorCommentScanMs = ms;
+        }
+      }
 
       const seenCommentIds = new Set<string>();
+      let realNewCommentsCount = 0;
 
       for (const rawC of noteCommentsBundle.comments) {
         const c: CommentSnapshot = {
@@ -1225,6 +1237,27 @@ export async function processCollectResult(
           : '';
 
         if (!existingComment) {
+          const parsedRel = parseXhsRenderedTimeText(c.renderedTimeText, runNowMs);
+          const reliableCommentMs = cTime.verifiedMs ?? c.createdAt ?? parsedRel.parsedMs;
+          const hasExactCommentClock =
+            cTime.verifiedMs !== null || c.createdAt !== null || parsedRel.hasExactClock;
+          const preBaselineMarginMs = hasExactCommentClock ? 10 * 60_000 : 24 * 60 * 60_000;
+          // 防误报 1：若笔记在本次之前已建档，且该评论的真实发表时间早于建档时刻，说明它是手机端/网页端被折叠的历史老评论首次浮现，静默补录不报警
+          const isPreBaselineFoldedComment =
+            noteExistedBeforeRun &&
+            reliableCommentMs !== null &&
+            Number.isFinite(existingNoteFirstSeenMs) &&
+            reliableCommentMs < existingNoteFirstSeenMs - preBaselineMarginMs;
+          // 防误报 2：若该笔记此前已多次巡检评论，而这条首次抓到的评论发表时间比上次评论巡检还早 24 小时以上，同样属于被折叠后突然露头的历史老评论
+          const isOldFoldedBackfillComment =
+            noteExistedBeforeRun &&
+            reliableCommentMs !== null &&
+            lastPriorCommentScanMs !== null &&
+            reliableCommentMs < lastPriorCommentScanMs - 24 * 60 * 60_000 &&
+            runNowMs - reliableCommentMs > 24 * 60 * 60_000;
+          const shouldSilentBackfillOldComment =
+            !isBaselineRun && (isPreBaselineFoldedComment || isOldFoldedBackfillComment);
+
           const newCommentRow: StoredCommentRow = {
             commentId: c.commentId,
             noteId: note.noteId,
@@ -1248,7 +1281,7 @@ export async function processCollectResult(
             ipLocation: c.ipLocation,
             likeCountRaw: c.likeCountRaw,
             status: 'ACTIVE',
-            isBaseline: isBaselineRun,
+            isBaseline: isBaselineRun || shouldSilentBackfillOldComment,
             firstSeenAt: runNow,
             firstSeenDateKey: dateKey,
             lastSeenAt: runNow,
@@ -1257,9 +1290,9 @@ export async function processCollectResult(
           };
           db.upsertComment(newCommentRow);
 
-          if (!isBaselineRun) {
+          if (!isBaselineRun && !shouldSilentBackfillOldComment) {
+            realNewCommentsCount++;
             // 评论的出现：与本地已存储的笔记发布时间（含超过2天已不显示具体时分的老笔记本地存档时间）做对比记录！
-            const parsedRel = parseXhsRenderedTimeText(c.renderedTimeText, runNowMs);
             const estCommentMs = cTime.verifiedMs ?? parsedRel.parsedMs ?? runNowMs;
             const afterNoteMinutes = Math.max(0, Math.round((estCommentMs - noteBaseMs) / 60_000));
             const commentTimeStr =
@@ -1346,11 +1379,31 @@ export async function processCollectResult(
         }
       }
 
-      // 检查已删除的评论（仅当本篇笔记评论列表完整抓取时比对，严防漏页误报）
+      // 检查已删除的评论（仅当本篇笔记评论列表完整抓取且非折叠漏抓时比对，严防折叠评论误报删评）
       if (!isBaselineRun && noteCommentsBundle.isComplete) {
         const storedComments = db.getCommentsByNote(note.noteId);
-        for (const oldC of storedComments) {
-          if (oldC.status === 'ACTIVE' && !seenCommentIds.has(oldC.commentId)) {
+        const missingActive = storedComments.filter(
+          (oldC) => oldC.status === 'ACTIVE' && !seenCommentIds.has(oldC.commentId)
+        );
+        const currNoteCommentNum = parentNote.commentNum;
+        const shortfall = currNoteCommentNum - seenCommentIds.size;
+        // 平台总评论数未减少且无新评顶替，但抓到的数量少于标称总数 -> 缺席的是小红书折叠/隐藏的旧评论
+        const likelyFoldedOmission =
+          shortfall > 0 &&
+          prevNoteCommentNum !== null &&
+          currNoteCommentNum >= prevNoteCommentNum &&
+          realNewCommentsCount === 0;
+        const maxExpectedDeletions =
+          prevNoteCommentNum !== null
+            ? Math.max(0, prevNoteCommentNum - currNoteCommentNum) + realNewCommentsCount
+            : missingActive.length;
+        const likelyPartialFoldedBatch =
+          shortfall > 0 &&
+          prevNoteCommentNum !== null &&
+          missingActive.length > maxExpectedDeletions;
+
+        if (!likelyFoldedOmission && !likelyPartialFoldedBatch) {
+          for (const oldC of missingActive) {
             const delWindow = estimateDeletionWindow(oldC.lastSeenAt, runNow);
             const cBaseMs =
               oldC.verifiedCreatedMs ??

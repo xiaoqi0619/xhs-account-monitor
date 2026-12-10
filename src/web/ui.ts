@@ -2900,10 +2900,10 @@ export function renderDashboardHtml(): string {
   <!-- Post-Patrol Destination Prompt Modal -->
   <div id="cbPostPatrolDialog" class="dialog-mask hidden" style="z-index:98;" role="dialog" aria-modal="true" aria-labelledby="cbPostPatrolTitle">
     <div class="dialog-box">
-      <div class="dialog-title" id="cbPostPatrolTitle">本轮笔记检查已完成</div>
-      <div class="dialog-desc" id="cbPostPatrolDesc">监控巡检已结束，接下来你想回到小红书首页，还是留在当前被监控的小红书主页继续浏览？</div>
+      <div class="dialog-title" id="cbPostPatrolTitle">检查已完成</div>
+      <div class="dialog-desc" id="cbPostPatrolDesc">回到首页，或留在当前主页（回到页头）？</div>
       <div class="dialog-actions">
-        <button type="button" class="btn btn-ghost" onclick="closeCloudBrowserModal()">关闭浏览器</button>
+        <button type="button" class="btn btn-ghost" onclick="closeCloudBrowserModal()">关闭</button>
         <button type="button" class="btn" id="cbGoHomeBtn" onclick="choosePostPatrolDestination('home')">回到首页</button>
         <button type="button" class="btn btn-primary" id="cbStayMonitoredBtn" onclick="choosePostPatrolDestination('monitored')">留在本页</button>
       </div>
@@ -4891,8 +4891,8 @@ export function renderDashboardHtml(): string {
           const profName = currentState && currentState.profile && currentState.profile.nickname;
           if (descEl) {
             descEl.textContent = profName
-              ? '监控巡检已结束，接下来你想回到小红书首页，还是留在「' + profName + '」的被监控小红书主页继续浏览？'
-              : '监控巡检已结束，接下来你想回到小红书首页，还是留在当前被监控的小红书主页继续浏览？';
+              ? '回到小红书首页，或留在「' + profName + '」主页（回到页头）？'
+              : '回到小红书首页，或留在当前主页（回到页头）？';
           }
           postPatrolDlg.classList.remove('hidden');
         } else {
