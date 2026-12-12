@@ -271,7 +271,7 @@ export function renderDashboardHtml(): string {
     }
     .nav-item:hover .nav-kbd { opacity: 0.9; }
 
-    /* Sidebar Footer */
+    /* Sidebar Footer：状态栏与主题/退出图标齐平同行，下方「云端浏览器」「扫码登录」严格同宽居中对齐 */
     .sidebar-footer {
       border-top: 1px solid var(--border);
       padding-top: 10px;
@@ -280,12 +280,22 @@ export function renderDashboardHtml(): string {
       gap: 8px;
     }
 
+    .footer-status-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+    }
+
     .runtime-pill {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 7px 9px;
-      border-radius: 7px;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 6px;
       background: var(--bg-subtle);
       border: 1px solid var(--border);
       font-size: 11.5px;
@@ -312,7 +322,12 @@ export function renderDashboardHtml(): string {
 
     .footer-actions {
       display: flex;
+      flex-direction: column;
       gap: 6px;
+      width: 100%;
+    }
+    .footer-actions .btn {
+      width: 100%;
     }
 
     /* Main Workspace */
@@ -447,6 +462,7 @@ export function renderDashboardHtml(): string {
     .btn-icon {
       width: 28px;
       padding: 0;
+      flex-shrink: 0;
     }
 
     /* Info Tooltip Icon + Global Floating Tooltip Portal */
@@ -2007,21 +2023,41 @@ export function renderDashboardHtml(): string {
       .sidebar {
         position: static;
         height: auto;
+        padding: 12px 14px;
         border-right: none;
         border-bottom: 1px solid var(--border);
+      }
+      .workspace-btn {
+        padding: 6px 2px;
       }
       .nav-group {
         flex: 0 0 auto;
         flex-direction: row;
         align-items: center;
+        gap: 2px;
         overflow-x: auto;
+        scrollbar-width: none;
       }
+      .nav-group::-webkit-scrollbar { display: none; }
       .nav-item {
         width: auto;
         flex-shrink: 0;
         white-space: nowrap;
+        padding: 6px 6px;
+        gap: 5px;
+        font-size: 12.5px;
       }
       .nav-kbd { display: none; }
+      /* 窄屏下「云端浏览器」与「扫码登录」等宽并排，与顶部状态行及下方卡片左右齐平 */
+      .footer-actions {
+        flex-direction: row;
+        gap: 8px;
+      }
+      .footer-actions .btn {
+        flex: 1;
+        width: auto;
+      }
+      .metric-chip { align-items: flex-start; }
       .topbar {
         height: auto;
         min-height: 48px;
@@ -2035,6 +2071,8 @@ export function renderDashboardHtml(): string {
       .search-input:focus { width: 100%; }
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .kpi-cell { border-bottom: 1px solid var(--border); }
+      .kpi-cell:nth-child(2n) { border-right: none; }
+      .kpi-cell:nth-last-child(-n+2) { border-bottom: none; }
       .event-row { grid-template-columns: 14px 86px minmax(0, 1fr); }
       .event-time { display: none; }
       .daily-ev-win { grid-column: 3; text-align: left; }
@@ -2097,25 +2135,27 @@ export function renderDashboardHtml(): string {
       </nav>
 
       <div class="sidebar-footer">
-        <div class="runtime-pill" id="runtimePill" title="">
-          <span class="runtime-dot" id="runtimeDot"></span>
-          <span class="runtime-meta" id="runtimeText">连接中</span>
-          <span class="mono" style="font-size:11px;color:var(--text-muted);" id="nextRunShort">-</span>
-        </div>
-        <button type="button" class="btn hidden" id="openCloudBrowserBtn" style="width:100%;" onclick="openCloudBrowserModal()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-          云端浏览器
-        </button>
-        <div class="footer-actions">
-          <button type="button" class="btn" style="flex:1;" onclick="openLogin()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6"/></svg>
-            扫码登录
-          </button>
+        <div class="footer-status-row">
+          <div class="runtime-pill" id="runtimePill" title="">
+            <span class="runtime-dot" id="runtimeDot"></span>
+            <span class="runtime-meta" id="runtimeText">连接中</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);" id="nextRunShort">-</span>
+          </div>
           <button type="button" class="btn btn-icon" id="themeToggleBtn" onclick="toggleTheme()" aria-label="切换明暗主题" title="切换明暗主题">
             <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           </button>
           <button type="button" class="btn btn-icon hidden" id="logoutBtn" onclick="logoutDashboard()" aria-label="退出登录" title="退出登录">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+        <div class="footer-actions">
+          <button type="button" class="btn hidden" id="openCloudBrowserBtn" onclick="openCloudBrowserModal()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            云端浏览器
+          </button>
+          <button type="button" class="btn" onclick="openLogin()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6"/></svg>
+            扫码登录
           </button>
         </div>
       </div>
