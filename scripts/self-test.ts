@@ -2724,6 +2724,8 @@ async function runSelfTest(): Promise<void> {
     const uiHtml = await rUiHtml.text();
     assert.ok(uiHtml.includes('>首页</button>'), '云端浏览器工具栏应显示「首页」按钮');
     assert.ok(uiHtml.includes('>发帖</button>'), '云端浏览器工具栏应显示「发帖」按钮');
+    assert.ok(uiHtml.includes('>上滚</button>'), '云端浏览器工具栏应保留手机端「上滚」按钮');
+    assert.ok(uiHtml.includes('>下滚</button>'), '云端浏览器工具栏应保留手机端「下滚」按钮');
     assert.ok(uiHtml.includes('>上传图片</button>'), '云端浏览器工具栏应显示「上传图片」按钮');
     assert.ok(
       uiHtml.includes('https://creator.xiaohongshu.com/publish/publish?target=image'),

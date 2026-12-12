@@ -2962,6 +2962,8 @@ export function renderDashboardHtml(): string {
         <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">首页</button>
         <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish?target=image')">发帖</button>
+        <button type="button" class="btn cb-ctl" onclick="cbScrollStep(-480)">上滚</button>
+        <button type="button" class="btn cb-ctl" onclick="cbScrollStep(480)">下滚</button>
         <input id="cbFileInput" type="file" class="hidden" accept="image/*" multiple onchange="handleCbFileUpload(event)" />
         <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="点击「发帖」进入图文发布页后可用" onclick="triggerCbFilePicker()">上传图片</button>
       </div>
@@ -5364,6 +5366,21 @@ export function renderDashboardHtml(): string {
           cbSendAction({ type: 'wheel', x: cbWheelLastPos.x, y: cbWheelLastPos.y, deltaY: dy });
         }, 75);
       }
+    }
+
+    /**
+     * 供手机端等无滚轮场景点击「上滚 / 下滚」按钮使用：
+     * 将滚轮焦点落在视口横向 66%、纵向 50% 位置，既能滚动首页/主页/发帖页主区域，也能滚动笔记弹窗右侧评论区。
+     */
+    function cbScrollStep(deltaY) {
+      const vw = (cbState && cbState.viewportWidth) || 1366;
+      const vh = (cbState && cbState.viewportHeight) || 880;
+      cbSendAction({
+        type: 'wheel',
+        x: Math.round(vw * 0.66),
+        y: Math.round(vh * 0.5),
+        deltaY: deltaY
+      });
     }
 
     function cbNavigate(url) {
