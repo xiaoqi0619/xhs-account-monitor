@@ -1710,6 +1710,10 @@ export function renderDashboardHtml(): string {
       flex-direction: column;
       gap: 16px;
     }
+    /* 防止侧滑抽屉内含 overflow:hidden 的子卡片（月历/账号对比卡/柱状图）被弹性压缩截断 */
+    .drawer-body > * {
+      flex-shrink: 0;
+    }
     .drawer-meta-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -1844,9 +1848,16 @@ export function renderDashboardHtml(): string {
       display: flex;
       gap: 6px;
       align-items: center;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
     }
-    .remote-kbd-bar .input { flex: 1; min-width: 180px; }
+    .remote-kbd-bar .input { flex: 1; min-width: 140px; }
+    .remote-kbd-actions,
+    .cb-kbd-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .cb-dialog-box {
       width: min(1366px, 96vw, calc((100vh - 184px) * 1366 / 880 + 32px));
       min-width: min(640px, 96vw);
@@ -1855,19 +1866,29 @@ export function renderDashboardHtml(): string {
       overflow-y: auto;
       gap: 8px;
     }
+    /* 云端浏览器头部：宽屏单行排布、关闭按钮居右；窄屏自动两行网格，第二行操作按钮铺满对齐 */
     .cb-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
+      gap: 8px;
+      flex-wrap: nowrap;
     }
-    .cb-header-left {
+    .cb-header-title {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
       min-width: 0;
+    }
+    .cb-header-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .cb-close-btn {
+      margin-left: auto;
+      flex-shrink: 0;
     }
     .cb-hdr-btn {
       height: 26px;
@@ -1898,14 +1919,19 @@ export function renderDashboardHtml(): string {
       color: var(--text-primary);
       font-weight: 500;
     }
+    /* 云端浏览器工具栏：左侧导航按钮（后退/刷新/首页），右侧发帖组（发帖/上传图片） */
     .cb-toolbar {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 6px;
       flex-wrap: wrap;
     }
-    .cb-upload-btn {
-      margin-left: auto;
+    .cb-toolbar-left,
+    .cb-toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .remote-screen-wrap.is-locked .remote-screen-img {
       cursor: not-allowed;
@@ -2064,7 +2090,7 @@ export function renderDashboardHtml(): string {
         padding: 8px 14px;
         flex-wrap: wrap;
       }
-      .topbar-actions { flex-wrap: wrap; }
+      .topbar-actions { flex-wrap: wrap; flex-shrink: 1; min-width: 0; max-width: 100%; }
       .content { padding: 14px 14px 32px; }
       .search-wrap { flex: 1; min-width: 150px; max-width: 100%; }
       .search-input,
@@ -2082,6 +2108,197 @@ export function renderDashboardHtml(): string {
       .daily-profile-card { grid-template-columns: 1fr; }
       .daily-split-sep { height: 24px; border-left: none; border-right: none; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
       .daily-split-sep svg { transform: rotate(90deg); }
+    }
+
+    /* 手机端 / 极窄窗口适配：统一修复侧滑抽屉、多列表格卡片化、弹窗与底部操作条对齐 */
+    @media (max-width: 640px) {
+      .dialog-mask { padding: 8px; }
+      .dialog-box { padding: 14px 16px; }
+      .cb-dialog-box,
+      .cloud-dialog-box.is-full-view {
+        width: 100%;
+        min-width: 0;
+        max-height: 96vh;
+        padding: 10px 12px;
+        gap: 8px;
+      }
+      .cb-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 6px 8px;
+      }
+      .cb-header-title {
+        grid-column: 1;
+        grid-row: 1;
+        gap: 5px;
+      }
+      .cb-close-btn {
+        grid-column: 2;
+        grid-row: 1;
+        margin-left: 0;
+      }
+      .cb-header-actions {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        width: 100%;
+      }
+      .cb-header-actions .cb-hdr-btn { width: 100%; }
+      .cb-toolbar .btn { padding: 0 8px; font-size: 12px; }
+      /* 云端浏览器与网页手动登录底栏：移动端输入框独占一行，按钮均分满宽不掉孤行 */
+      .remote-kbd-bar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+      }
+      .remote-kbd-bar .input {
+        flex: none;
+        height: 32px;
+        width: 100%;
+        min-width: 0;
+      }
+      .remote-kbd-actions {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        width: 100%;
+      }
+      .remote-kbd-actions .btn {
+        width: 100%;
+        padding: 0 6px;
+        font-size: 12px;
+      }
+      .cb-kbd-actions {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 5px;
+        width: 100%;
+      }
+      .cb-kbd-actions .btn {
+        width: 100%;
+        padding: 0 4px;
+        font-size: 12px;
+      }
+
+      /* 侧滑抽屉与详情元信息网格：紧凑内边距 + 奇数末项铺满防折行 */
+      .drawer-header { padding: 12px 14px; }
+      .drawer-body { padding: 14px 14px 28px; gap: 12px; }
+      .drawer-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .drawer-meta-item:last-child:nth-child(odd) { grid-column: 1 / -1; }
+      .daily-split-pane { padding: 12px 14px; }
+
+      /* 本地备份：头像网格双列对称、资料当前概览固定两列避免 320px 溢出 */
+      .avatar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .report-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+      /* 复盘分析「数据变化」小卡改为上下两行排布，彻底消除标签与数值挤压错位 */
+      .habit-grid { padding: 0 12px 12px; gap: 8px; }
+      .habit-item {
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 4px;
+        padding: 9px 10px;
+      }
+      .habit-item > span { font-size: 11px; line-height: 1.25; }
+      .habit-item > strong { font-size: 14px; line-height: 1.2; white-space: nowrap; }
+
+      /* 多列数据表移动端卡片化：消除 360px 窄屏下的竖排单字塔与横向溢出 */
+      .mobile-history-table thead,
+      .mobile-notes-table thead,
+      .mobile-commenters-table thead { display: none; }
+      .mobile-history-table,
+      .mobile-history-table tbody,
+      .mobile-notes-table,
+      .mobile-notes-table tbody,
+      .mobile-commenters-table,
+      .mobile-commenters-table tbody { display: block; width: 100%; }
+
+      /* IP 属地记录 & 资料变更记录（5 列转三行紧凑卡片） */
+      .mobile-history-table tbody tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        padding: 11px 12px;
+        border-bottom: 1px solid var(--border);
+      }
+      .mobile-history-table tbody tr:last-child { border-bottom: none; }
+      .mobile-history-table tbody td { display: block; padding: 0; border: none; }
+      .mobile-history-table tbody td[colspan] { flex: 1 0 100%; padding: 24px 8px; }
+      .mobile-history-table tbody td:nth-child(1) { order: 1; }
+      .mobile-history-table tbody td:nth-child(2) { order: 2; }
+      .mobile-history-table tbody td:nth-child(4) { order: 3; margin-left: auto; font-size: 11px; white-space: nowrap; }
+      .mobile-history-table tbody td:nth-child(3) { order: 4; flex: 1 0 100%; font-size: 12.5px; line-height: 1.5; }
+      .mobile-history-table tbody td:nth-child(5) {
+        order: 5;
+        flex: 1 0 100%;
+        font-size: 11.5px;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      /* 复盘分析「高频互动作品」（5 列转标题行 + 指标行） */
+      .mobile-notes-table tbody tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 12px;
+        padding: 11px 12px;
+        border-bottom: 1px solid var(--border);
+      }
+      .mobile-notes-table tbody tr:last-child { border-bottom: none; }
+      .mobile-notes-table tbody td { display: block; padding: 0; border: none; }
+      .mobile-notes-table tbody td[colspan] { flex: 1 0 100%; padding: 24px 8px; }
+      .mobile-notes-table tbody td:nth-child(1) { order: 1; flex: 1 0 100%; min-width: 0; }
+      .mobile-notes-table tbody td:nth-child(2) { order: 2; }
+      .mobile-notes-table tbody td:nth-child(3) { order: 3; font-size: 11.5px; color: var(--text-secondary); }
+      .mobile-notes-table tbody td:nth-child(4) { order: 4; font-size: 11.5px; color: var(--text-secondary); }
+      .mobile-notes-table tbody td:nth-child(5) { order: 5; font-size: 11.5px; color: var(--text-secondary); }
+      .mobile-notes-table tbody td:nth-child(3)::before { content: "赞 "; color: var(--text-muted); }
+      .mobile-notes-table tbody td:nth-child(4)::before { content: "评 "; color: var(--text-muted); }
+      .mobile-notes-table tbody td:nth-child(5)::before { content: "编 "; color: var(--text-muted); }
+
+      /* 复盘分析「互动常客榜」（4 列转 2×2 整齐网格） */
+      .mobile-commenters-table tbody tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 4px 10px;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+      }
+      .mobile-commenters-table tbody tr:last-child { border-bottom: none; }
+      .mobile-commenters-table tbody td { display: block; padding: 0; border: none; }
+      .mobile-commenters-table tbody td[colspan] { grid-column: 1 / -1; padding: 24px 8px; }
+      .mobile-commenters-table tbody td:nth-child(1) { grid-column: 1; grid-row: 1; min-width: 0; }
+      .mobile-commenters-table tbody td:nth-child(3) { grid-column: 2; grid-row: 1; text-align: right; white-space: nowrap; }
+      .mobile-commenters-table tbody td:nth-child(3)::after { content: " 次"; font-size: 11px; font-weight: 400; color: var(--text-muted); }
+      .mobile-commenters-table tbody td:nth-child(2) { grid-column: 1; grid-row: 2; font-size: 11.5px; color: var(--text-muted); }
+      .mobile-commenters-table tbody td:nth-child(2)::before { content: "IP "; }
+      .mobile-commenters-table tbody td:nth-child(4) { grid-column: 2; grid-row: 2; text-align: right; font-size: 11px; white-space: nowrap; }
+    }
+
+    @media (max-width: 480px) {
+      .nav-item { padding: 5px 7px; gap: 5px; font-size: 12px; }
+      .nav-item svg { width: 13.5px; height: 13.5px; }
+      .topbar-actions { width: 100%; justify-content: space-between; gap: 6px; }
+      .topbar-actions .btn { padding: 0 8px; font-size: 12px; }
+      .cloud-strip-actions { width: 100%; }
+      .cloud-strip-actions .btn { flex: 1; justify-content: center; }
+      .countdown-right { width: 100%; align-items: flex-start; }
+      .countdown-bar-track { width: 100%; }
+      .cb-toolbar { gap: 4px; }
+      .cb-toolbar-left,
+      .cb-toolbar-right { gap: 4px; }
+      .cb-toolbar .btn { padding: 0 7px; font-size: 11.5px; }
     }
   </style>
 </head>
@@ -2367,7 +2584,7 @@ export function renderDashboardHtml(): string {
                   <span class="mono" style="font-weight:400;color:var(--text-muted);" id="profileCommentersCount">0</span>
                 </div>
                 <div style="overflow-x:auto;">
-                  <table class="data-table">
+                  <table class="data-table mobile-commenters-table">
                     <thead>
                       <tr>
                         <th>评论者</th>
@@ -2397,7 +2614,7 @@ export function renderDashboardHtml(): string {
                 <span class="mono" style="font-weight:400;color:var(--text-muted);" id="profileTopNotesCount">0</span>
               </div>
               <div style="overflow-x:auto;">
-                <table class="data-table">
+                <table class="data-table mobile-notes-table">
                   <thead>
                     <tr>
                       <th>作品</th>
@@ -2461,7 +2678,7 @@ export function renderDashboardHtml(): string {
                 <span class="pill" id="ipHistorySummaryBadge">当前：-</span>
               </div>
               <div style="overflow-x:auto;">
-                <table class="data-table">
+                <table class="data-table mobile-history-table">
                   <thead>
                     <tr>
                       <th style="width:104px;">状态</th>
@@ -2504,7 +2721,7 @@ export function renderDashboardHtml(): string {
                 <span class="pill" id="profileHistorySummaryBadge">0</span>
               </div>
               <div style="overflow-x:auto;">
-                <table class="data-table">
+                <table class="data-table mobile-history-table">
                   <thead>
                     <tr>
                       <th style="width:92px;">项目</th>
@@ -2917,9 +3134,11 @@ export function renderDashboardHtml(): string {
           </div>
           <div class="remote-kbd-bar">
             <input id="remoteKeyboardInput" type="text" autocomplete="off" class="input mono" aria-label="远程键盘输入" placeholder="输入验证码或文字，回车发送" onkeydown="handleRemoteKbdKeydown(event)" />
-            <button type="button" class="btn btn-primary" id="remoteSendTextBtn" onclick="sendRemoteTypedText()">发送</button>
-            <button type="button" class="btn" onclick="sendRemoteKey('Backspace')">退格</button>
-            <button type="button" class="btn" onclick="sendRemoteKey('Enter')">回车</button>
+            <div class="remote-kbd-actions">
+              <button type="button" class="btn btn-primary" id="remoteSendTextBtn" onclick="sendRemoteTypedText()">发送</button>
+              <button type="button" class="btn" onclick="sendRemoteKey('Backspace')">退格</button>
+              <button type="button" class="btn" onclick="sendRemoteKey('Enter')">回车</button>
+            </div>
           </div>
         </div>
       </div>
@@ -2937,20 +3156,22 @@ export function renderDashboardHtml(): string {
   <div id="cloudBrowserModal" class="dialog-mask hidden" role="dialog" aria-modal="true" aria-labelledby="cbTitle" onclick="if(event.target===this)closeCloudBrowserModal()">
     <div class="dialog-box cb-dialog-box">
       <div class="cb-header">
-        <div class="cb-header-left">
+        <div class="cb-header-title">
           <span class="dialog-title" id="cbTitle">云端浏览器</span>
           <span class="info-tip" tabindex="0" aria-label="使用说明" data-tip="复用监控小号登录态浏览、评论与发帖；定时检查前 30 秒预警，检查期间自动切为仅观看，结束后弹窗选择回到首页或留在本页；点击「发帖」进入图文发布页后自动解锁「上传图片」（单张 ≤ 20MB，单次总计 ≤ 100MB，仅内存转发不在云端留存）">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
           </span>
           <span class="pill" id="cbModePill">连接中</span>
           <span class="pill mono" id="cbCountdownPill">距下次监控 --:--</span>
+        </div>
+        <div class="cb-header-actions">
           <button type="button" class="btn cb-hdr-btn" id="cbFullScanBtn" onclick="runFullScan()">检查全部笔记</button>
           <button type="button" class="btn btn-primary cb-hdr-btn" id="cbRunNowBtn" onclick="runNow()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
             立即检查
           </button>
         </div>
-        <button type="button" class="btn btn-ghost btn-icon" onclick="closeCloudBrowserModal()" aria-label="关闭云端浏览器">
+        <button type="button" class="btn btn-ghost btn-icon cb-close-btn" onclick="closeCloudBrowserModal()" aria-label="关闭云端浏览器">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
@@ -2958,14 +3179,16 @@ export function renderDashboardHtml(): string {
       <div id="cbBanner" class="cb-banner hidden" role="status"></div>
 
       <div class="cb-toolbar">
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
-        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">首页</button>
-        <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish?target=image')">发帖</button>
-        <button type="button" class="btn cb-ctl" onclick="cbScrollStep(-480)">上滚</button>
-        <button type="button" class="btn cb-ctl" onclick="cbScrollStep(480)">下滚</button>
-        <input id="cbFileInput" type="file" class="hidden" accept="image/*" multiple onchange="handleCbFileUpload(event)" />
-        <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="点击「发帖」进入图文发布页后可用" onclick="triggerCbFilePicker()">上传图片</button>
+        <div class="cb-toolbar-left">
+          <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'back' })">后退</button>
+          <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'refresh' })">刷新</button>
+          <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://www.xiaohongshu.com/explore')">首页</button>
+        </div>
+        <div class="cb-toolbar-right">
+          <button type="button" class="btn cb-ctl" onclick="cbNavigate('https://creator.xiaohongshu.com/publish/publish?target=image')">发帖</button>
+          <input id="cbFileInput" type="file" class="hidden" accept="image/*" multiple onchange="handleCbFileUpload(event)" />
+          <button type="button" class="btn cb-upload-btn" id="cbUploadBtn" disabled title="点击「发帖」进入图文发布页后可用" onclick="triggerCbFilePicker()">上传图片</button>
+        </div>
       </div>
 
       <div class="remote-screen-wrap" id="cbScreenWrap" onwheel="handleCbScreenWheel(event)">
@@ -2975,11 +3198,15 @@ export function renderDashboardHtml(): string {
         <span id="cbClickDot" class="remote-click-dot hidden"></span>
       </div>
 
-      <div class="remote-kbd-bar">
+      <div class="remote-kbd-bar cb-kbd-bar">
         <input id="cbKeyboardInput" type="text" autocomplete="off" class="input cb-ctl" aria-label="云端浏览器输入" placeholder="输入文字，回车发送" onkeydown="handleCbKbdKeydown(event)" />
-        <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
-        <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
+        <div class="cb-kbd-actions">
+          <button type="button" class="btn btn-primary cb-ctl" onclick="cbSendTypedText()">发送</button>
+          <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Backspace' })">退格</button>
+          <button type="button" class="btn cb-ctl" onclick="cbSendAction({ type: 'key', key: 'Enter' })">回车</button>
+          <button type="button" class="btn cb-ctl" onclick="cbScrollStep(-480)">上滚</button>
+          <button type="button" class="btn cb-ctl" onclick="cbScrollStep(480)">下滚</button>
+        </div>
       </div>
     </div>
   </div>

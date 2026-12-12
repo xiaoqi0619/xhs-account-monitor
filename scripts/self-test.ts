@@ -2724,9 +2724,18 @@ async function runSelfTest(): Promise<void> {
     const uiHtml = await rUiHtml.text();
     assert.ok(uiHtml.includes('>首页</button>'), '云端浏览器工具栏应显示「首页」按钮');
     assert.ok(uiHtml.includes('>发帖</button>'), '云端浏览器工具栏应显示「发帖」按钮');
-    assert.ok(uiHtml.includes('>上滚</button>'), '云端浏览器工具栏应保留手机端「上滚」按钮');
-    assert.ok(uiHtml.includes('>下滚</button>'), '云端浏览器工具栏应保留手机端「下滚」按钮');
     assert.ok(uiHtml.includes('>上传图片</button>'), '云端浏览器工具栏应显示「上传图片」按钮');
+    assert.ok(uiHtml.includes('>上滚</button>'), '云端浏览器底栏应保留手机端「上滚」按钮');
+    assert.ok(uiHtml.includes('>下滚</button>'), '云端浏览器底栏应保留手机端「下滚」按钮');
+    assert.ok(
+      uiHtml.indexOf('>发帖</button>') < uiHtml.indexOf('>上传图片</button>'),
+      '「发帖」按钮应位于「上传图片」左侧'
+    );
+    assert.ok(
+      uiHtml.indexOf('>回车</button>') < uiHtml.indexOf('>上滚</button>') &&
+        uiHtml.indexOf('>上滚</button>') < uiHtml.indexOf('>下滚</button>'),
+      '「上滚」「下滚」按钮应位于「回车」右侧'
+    );
     assert.ok(
       uiHtml.includes('https://creator.xiaohongshu.com/publish/publish?target=image'),
       '「发帖」按钮应直达小红书创作者图文发布页'
