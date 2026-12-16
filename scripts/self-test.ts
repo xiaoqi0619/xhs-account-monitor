@@ -2775,7 +2775,76 @@ async function runSelfTest(): Promise<void> {
     const closedAfterChoice = await testCollector14.closeCloudBrowser();
     assert.equal(closedAfterChoice.mode, 'CLOSED');
 
-    console.log('✓ [通过] 14. 云端远程浏览器（安全网址过滤、状态/输入/多图上传校验、防裂图与巡检后去向选择）');
+    // 14.3 掉线重登锁防死锁回归：网页扫码卡在页面加载时，取消应秒级关闭上下文，直接导入 Cookie 应自动让锁不再误报占用
+    const rQrCancelIdle = await app.request('/api/actions/login-qr/cancel', { method: 'POST' });
+    assert.equal(rQrCancelIdle.status, 200, '空闲态调用取消扫码接口应幂等返回 200');
+    assert.ok(uiHtml.includes('cancelWebQrSessionOnServer()'), '前端切去导入 Cookie 与关窗应主动取消扫码任务');
+    assert.ok(uiHtml.includes("navigator.sendBeacon('/api/actions/login-qr/cancel')"), '页面关闭/刷新应通过 sendBeacon 释放扫码锁');
+
+    let qrContextClosedCount = 0;
+    let launchCallCount = 0;
+    const collectorWithMockLaunch = testCollector14 as unknown as {
+      launchContext: () => Promise<unknown>;
+    };
+    collectorWithMockLaunch.launchContext = async () => {
+      launchCallCount += 1;
+      const isQrCall = launchCallCount === 1 || launchCallCount === 2;
+      let rejectPendingGoto: ((err: Error) => void) | null = null;
+      const fakePage = {
+        goto: () => {
+          if (isQrCall) {
+            return new Promise<void>((_resolve, reject) => {
+              rejectPendingGoto = reject;
+            });
+          }
+          return Promise.resolve();
+        },
+        evaluate: async () => ({ loggedIn: true, nickname: '导入验证账号' }),
+        isClosed: () => false,
+      };
+      return {
+        pages: () => [fakePage],
+        newPage: async () => fakePage,
+        storageState: async () => ({ cookies: [] }),
+        clearCookies: async () => {},
+        addCookies: async () => {},
+        close: async () => {
+          if (isQrCall) qrContextClosedCount += 1;
+          if (rejectPendingGoto) {
+            const rej = rejectPendingGoto;
+            rejectPendingGoto = null;
+            rej(new Error('Target page, context or browser has been closed'));
+          }
+        },
+      };
+    };
+
+    // 场景 A：扫码卡在 page.goto 时调用 cancelWebQrLoginAndWait 应在 1 秒内立即打断并释放锁
+    const qrStart1 = await testCollector14.startWebQrLogin(5);
+    assert.equal(qrStart1.ok, true);
+    await new Promise((r) => setTimeout(r, 30));
+    const cancelStartedAt = Date.now();
+    await testCollector14.cancelWebQrLoginAndWait();
+    assert.ok(Date.now() - cancelStartedAt < 2000, '取消卡住的扫码会话必须秒级关闭上下文，不能傻等 45 秒');
+    assert.equal(testCollector14.getWebQrLoginState().active, false);
+    assert.equal(testCollector14.getWebQrLoginState().status, 'CANCELLED');
+    assert.ok(qrContextClosedCount >= 1, '取消扫码时必须主动关闭底层 Playwright context');
+
+    // 场景 B：模拟掉线点击「重新扫码登录」后直接切去「导入 Cookie」，应自动取消后台扫码并成功导入
+    const qrStart2 = await testCollector14.startWebQrLogin(5);
+    assert.equal(qrStart2.ok, true);
+    await new Promise((r) => setTimeout(r, 30));
+    const importRes = await testCollector14.importSessionCookies(
+      JSON.stringify([
+        { name: 'a1', value: 'demo_a1_val', domain: '.xiaohongshu.com', path: '/' },
+        { name: 'web_session', value: 'demo_sess', domain: '.xiaohongshu.com', path: '/' },
+      ])
+    );
+    assert.equal(importRes.ok, true, `导入 Cookie 不应被后台扫码锁阻塞，实际返回: ${importRes.message}`);
+    assert.equal(importRes.loggedIn, true, '自动让出扫码锁后应顺利完成 Cookie 写入与登录态验证');
+    assert.equal(testCollector14.getWebQrLoginState().active, false, '导入完成后网页扫码会话应已彻底停止');
+
+    console.log('✓ [通过] 14. 云端远程浏览器与扫码防死锁（安全过滤、多图上传校验、巡检后去向与扫码秒停让锁）');
 
     console.log('==============================================================');
     console.log('  全部 14 大核心测试场景 100% 通过！');

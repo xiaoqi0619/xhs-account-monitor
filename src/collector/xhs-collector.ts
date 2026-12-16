@@ -486,7 +486,8 @@ export function parseImportedCookiesInput(rawInput: string): Cookie[] {
 }
 
 const DEFAULT_CLOUD_BROWSER_URL = 'https://www.xiaohongshu.com/explore';
-const CLOUD_BROWSER_INACTIVITY_MS = 3 * 60_000; // 3 分钟无页面轮询自动释放无头浏览器内存
+const CLOUD_BROWSER_INACTIVITY_MS = 3 * 60_000; // 3 分钟无页面轮询自动释放云端浏览器内存
+const WEB_QR_INACTIVITY_MS = 30_000; // 网页扫码超过 30 秒无前端轮询心跳自动销毁，杜绝孤儿锁
 
 /**
  * 校验并清洗云端浏览器目标地址，严格放行 http/https 协议，拦截 javascript:/file: 等非法协议。
@@ -552,7 +553,13 @@ function isVideoOnlyUploadAcceptAttr(acceptAttr: string): boolean {
 export class XhsCollector {
   private config: AppConfig;
   private qrCancelRequested = false;
+  private qrContext: BrowserContext | null = null;
   private activeQrPage: Page | null = null;
+  private qrAbortController: AbortController | null = null;
+  private qrRunPromise: Promise<void> | null = null;
+  private webQrOwnsLock = false;
+  private lastWebQrPollAt = 0;
+  private webQrInactivityTimer: ReturnType<typeof setInterval> | null = null;
   private qrInteractiveMode = false;
   private qrActionLock = false;
   private qrDeadlineMs = 0;
@@ -612,18 +619,83 @@ export class XhsCollector {
   }
 
   getWebQrLoginState(): WebQrLoginState {
+    if (this.webQrState.active || this.webQrOwnsLock) {
+      this.lastWebQrPollAt = Date.now();
+    }
     return { ...this.webQrState };
   }
 
+  private clearWebQrInactivityTimer(): void {
+    if (this.webQrInactivityTimer) {
+      clearInterval(this.webQrInactivityTimer);
+      this.webQrInactivityTimer = null;
+    }
+  }
+
+  private isWebQrStale(): boolean {
+    return this.lastWebQrPollAt > 0 && Date.now() - this.lastWebQrPollAt > WEB_QR_INACTIVITY_MS;
+  }
+
+  /** 启动网页扫码心跳检测定时器：前端关闭/刷新页面超过 30 秒无轮询时自动强停并释放浏览器锁 */
+  private ensureWebQrInactivityTimer(): void {
+    if (this.webQrInactivityTimer) return;
+    this.webQrInactivityTimer = setInterval(() => {
+      if ((this.webQrOwnsLock || this.qrRunPromise) && this.isWebQrStale()) {
+        this.cancelWebQrLogin();
+      }
+    }, 5_000);
+  }
+
+  /**
+   * 立即取消当前网页扫码登录会话：
+   * 中断等待睡眠并直接关闭底层 Playwright 上下文，避免卡在 45 秒页面加载中长期占用 browserBusy。
+   */
   cancelWebQrLogin(): void {
     this.qrCancelRequested = true;
-    if (this.webQrState.active) {
+    this.clearWebQrInactivityTimer();
+    if (this.qrAbortController && !this.qrAbortController.signal.aborted) {
+      this.qrAbortController.abort();
+    }
+    const ctxToClose = this.qrContext;
+    this.qrContext = null;
+    this.activeQrPage = null;
+    if (ctxToClose) {
+      void ctxToClose.close().catch(() => {});
+    }
+    if (this.webQrState.active || this.webQrOwnsLock) {
       this.webQrState = {
         ...this.webQrState,
+        active: false,
         status: 'CANCELLED',
-        message: '正在取消网页扫码登录...',
+        message: '已取消网页扫码登录',
+        qrImageDataUrl: null,
+        fullImageDataUrl: null,
+        interactiveMode: false,
         updatedAt: nowIso(),
       };
+    }
+  }
+
+  /**
+   * 强制取消网页扫码会话并等待底层无头浏览器完全退出与释放 browserBusy 锁。
+   */
+  async cancelWebQrLoginAndWait(timeoutMs = 8_000): Promise<void> {
+    this.cancelWebQrLogin();
+    const pending = this.qrRunPromise;
+    if (pending) {
+      await Promise.race([pending.catch(() => {}), sleep(timeoutMs)]);
+    }
+  }
+
+  /**
+   * 在导入/导出 Cookie 或切入其他交互会话前，自动释放残留的网页扫码或云端浏览器锁，避免误报占用。
+   */
+  private async releaseIdleInteractiveLocks(): Promise<void> {
+    if (this.webQrOwnsLock || this.qrRunPromise) {
+      await this.cancelWebQrLoginAndWait();
+    }
+    if (this.cloudBrowserOwnsLock || this.cloudBrowserOpenPromise) {
+      await this.closeCloudBrowser();
     }
   }
 
@@ -786,6 +858,9 @@ export class XhsCollector {
    * 定时监控到点或手动检查启动前调用：立即锁定并平滑关闭交互浏览器，把持久化 Profile 锁安全交还给 collect()
    */
   async yieldCloudBrowserForPatrol(): Promise<void> {
+    if (this.qrRunPromise && (this.qrCancelRequested || this.isWebQrStale())) {
+      await this.cancelWebQrLoginAndWait();
+    }
     this.cloudBrowserYieldRequested = true;
     const wasOpen =
       this.cloudBrowserOpenRequested ||
@@ -903,6 +978,11 @@ export class XhsCollector {
         message: this.cloudBrowserState.message || '云端浏览器启动中...',
         state: { ...this.cloudBrowserState },
       };
+    }
+
+    // 若此时有残留的网页扫码会话占着浏览器锁，自动取消并等待释锁后再打开云端浏览器
+    if (this.webQrOwnsLock || this.qrRunPromise) {
+      await this.cancelWebQrLoginAndWait();
     }
 
     if (browserBusy) {
@@ -1411,6 +1491,7 @@ export class XhsCollector {
   }
 
   async setWebQrInteractiveMode(enabled: boolean): Promise<WebQrLoginState> {
+    this.lastWebQrPollAt = Date.now();
     this.qrInteractiveMode = Boolean(enabled);
     this.webQrState = {
       ...this.webQrState,
@@ -1442,6 +1523,7 @@ export class XhsCollector {
     inputFocused?: boolean;
     state: WebQrLoginState;
   }> {
+    this.lastWebQrPollAt = Date.now();
     if (!this.webQrState.active || !this.activeQrPage) {
       return {
         ok: false,
@@ -1521,17 +1603,23 @@ export class XhsCollector {
   }
 
   /**
-   * 云端无头网页二维码扫码登录：在无桌面 Linux 服务器上截取小红书登录二维码推送至 Web 控制台扫码
+   * 云端无头网页二维码扫码登录：在无桌面 Linux 服务器上截取小红书登录二维码推送至 Web 控制台扫码。
+   * 支持取消秒级关闭底层浏览器与 30 秒无心跳自动回收，彻底杜绝退出后锁残留。
    */
-  startWebQrLogin(
+  async startWebQrLogin(
     maxWaitMinutes = 3,
     onProgress?: (msg: string) => void,
     onSuccess?: (nickname: string) => void,
     onFinish?: (status: WebQrLoginState['status'], message: string) => void,
     forceRelogin = false
-  ): { ok: boolean; message: string } {
-    if (this.webQrState.active) {
+  ): Promise<{ ok: boolean; message: string }> {
+    if (this.webQrState.active && !this.qrCancelRequested) {
+      this.lastWebQrPollAt = Date.now();
       return { ok: true, message: '网页扫码会话已在运行中' };
+    }
+    // 若上一轮扫码正处于取消收尾阶段或已失联超时，先等待其完全关闭并释放锁
+    if (this.qrRunPromise && (this.qrCancelRequested || this.isWebQrStale())) {
+      await this.cancelWebQrLoginAndWait();
     }
     const needCloseCloudBrowser = browserBusy && this.cloudBrowserOwnsLock;
     if (browserBusy && !needCloseCloudBrowser) {
@@ -1539,6 +1627,7 @@ export class XhsCollector {
     }
 
     browserBusy = true;
+    this.webQrOwnsLock = true;
     if (needCloseCloudBrowser) {
       // 锁的所有权无缝移交给本次网页扫码会话，避免 closeCloudBrowser() 中途提前把 browserBusy 置为 false
       this.cloudBrowserOwnsLock = false;
@@ -1546,7 +1635,11 @@ export class XhsCollector {
     this.qrCancelRequested = false;
     this.qrInteractiveMode = false;
     this.qrActionLock = false;
+    this.lastWebQrPollAt = Date.now();
+    const abortCtrl = new AbortController();
+    this.qrAbortController = abortCtrl;
     this.qrDeadlineMs = Date.now() + maxWaitMinutes * 60_000;
+    this.ensureWebQrInactivityTimer();
     this.webQrState = {
       active: true,
       status: 'STARTING',
@@ -1559,30 +1652,41 @@ export class XhsCollector {
       updatedAt: nowIso(),
     };
 
-    void (async () => {
+    let qrTask: Promise<void> | null = null;
+    qrTask = (async () => {
       let context: BrowserContext | null = null;
       let loggedInNickname: string | null = null;
       try {
         if (needCloseCloudBrowser) {
           await this.closeCloudBrowser();
         }
+        if (this.qrCancelRequested) return;
         onProgress?.('正在启动无头浏览器获取登录二维码...');
         context = await this.launchContext(false, true);
+        if (this.qrCancelRequested) {
+          await context.close().catch(() => {});
+          context = null;
+          return;
+        }
+        this.qrContext = context;
         if (forceRelogin) {
           // 触发风控/登录失效后重登：先清空旧的小红书 Cookie，避免 /explore 假已登录导致直接跳过扫码
           await this.clearXhsCookies(context);
         }
+        if (this.qrCancelRequested) return;
         const page = context.pages()[0] || (await context.newPage());
         this.activeQrPage = page;
         await page.goto('https://www.xiaohongshu.com/explore', {
           waitUntil: 'domcontentloaded',
           timeout: 45_000,
         });
-        await sleep(2200);
+        await sleepAbortable(2200, abortCtrl.signal);
+        if (this.qrCancelRequested) return;
 
         const initialCheck = forceRelogin
           ? { loggedIn: false, nickname: '' }
           : await this.checkPageLoggedIn(page);
+        if (this.qrCancelRequested) return;
         if (initialCheck.loggedIn) {
           this.webQrState = {
             active: false,
@@ -1597,38 +1701,29 @@ export class XhsCollector {
           return;
         }
 
-        if (this.qrCancelRequested) {
-          this.webQrState = {
-            active: false,
-            status: 'CANCELLED',
-            message: '已取消网页扫码登录',
-            qrImageDataUrl: null,
-            updatedAt: nowIso(),
-          };
-          return;
-        }
-
         // 若登录弹窗尚未自动弹出，尝试点击页面上的「登录」按钮唤出二维码
         try {
           const modalVisible = await page
             .locator('.login-container, .login-modal')
             .first()
             .isVisible({ timeout: 1000 });
-          if (!modalVisible) {
+          if (!modalVisible && !this.qrCancelRequested) {
             const loginBtn = page
               .locator('.login-btn, .side-bar-component button:has-text("登录"), button:has-text("登录")')
               .first();
             if (await loginBtn.isVisible({ timeout: 1500 })) {
               await loginBtn.click().catch(() => {});
-              await sleep(1600);
+              await sleepAbortable(1600, abortCtrl.signal);
             }
           }
         } catch {
           // ignore
         }
+        if (this.qrCancelRequested) return;
 
         const firstQr = await this.captureLoginQrDataUrl(page);
         const firstFull = await this.captureFullLoginPageDataUrl(page);
+        if (this.qrCancelRequested) return;
         this.webQrState = {
           active: true,
           status: 'WAITING_SCAN',
@@ -1646,13 +1741,18 @@ export class XhsCollector {
         let lastShotAt = Date.now();
 
         while (Date.now() < this.qrDeadlineMs && !this.qrCancelRequested) {
-          await sleep(1500);
+          await sleepAbortable(1500, abortCtrl.signal);
           if (this.qrCancelRequested) break;
+          if (this.isWebQrStale()) {
+            this.qrCancelRequested = true;
+            break;
+          }
           if (this.qrActionLock) continue;
 
           const check = await this.checkPageLoggedIn(page);
+          if (this.qrCancelRequested) break;
           if (check.loggedIn) {
-            await sleep(1500);
+            await sleepAbortable(1500, abortCtrl.signal);
             this.webQrState = {
               active: false,
               status: 'LOGGED_IN',
@@ -1670,7 +1770,7 @@ export class XhsCollector {
 
           if (this.qrInteractiveMode) {
             const nextFull = await this.captureFullLoginPageDataUrl(page);
-            if (nextFull) {
+            if (nextFull && !this.qrCancelRequested) {
               this.webQrState = {
                 ...this.webQrState,
                 fullImageDataUrl: nextFull,
@@ -1683,16 +1783,19 @@ export class XhsCollector {
           }
 
           const gate = await this.checkAuthOrCaptchaGate(page);
+          if (this.qrCancelRequested) break;
           if (gate.blocked && gate.reason?.includes('滑块')) {
             const shot = await this.captureLoginQrDataUrl(page);
-            this.webQrState = {
-              ...this.webQrState,
-              active: true,
-              status: 'WAITING_SCAN',
-              message: '检测到安全验证，请点击「网页手动操作」完成验证或改用导入 Cookie',
-              qrImageDataUrl: shot || this.webQrState.qrImageDataUrl,
-              updatedAt: nowIso(),
-            };
+            if (!this.qrCancelRequested) {
+              this.webQrState = {
+                ...this.webQrState,
+                active: true,
+                status: 'WAITING_SCAN',
+                message: '检测到安全验证，请点击「网页手动操作」完成验证或改用导入 Cookie',
+                qrImageDataUrl: shot || this.webQrState.qrImageDataUrl,
+                updatedAt: nowIso(),
+              };
+            }
             lastShotAt = Date.now();
             continue;
           }
@@ -1711,12 +1814,13 @@ export class XhsCollector {
                 }
                 return false;
               });
-              if (expired) await sleep(1200);
+              if (expired) await sleepAbortable(1200, abortCtrl.signal);
             } catch {
               // ignore
             }
+            if (this.qrCancelRequested) break;
             const nextQr = await this.captureLoginQrDataUrl(page);
-            if (nextQr) {
+            if (nextQr && !this.qrCancelRequested) {
               this.webQrState = {
                 ...this.webQrState,
                 qrImageDataUrl: nextQr,
@@ -1733,6 +1837,8 @@ export class XhsCollector {
             status: 'CANCELLED',
             message: '已取消网页扫码登录',
             qrImageDataUrl: null,
+            fullImageDataUrl: null,
+            interactiveMode: false,
             updatedAt: nowIso(),
           };
         } else {
@@ -1741,27 +1847,53 @@ export class XhsCollector {
             status: 'FAILED',
             message: '二维码等待超时，请重新点击获取二维码或改用导入 Cookie',
             qrImageDataUrl: null,
+            fullImageDataUrl: null,
+            interactiveMode: false,
             updatedAt: nowIso(),
           };
         }
       } catch (err) {
-        this.webQrState = {
-          active: false,
-          status: 'FAILED',
-          message: `获取登录二维码失败：${err instanceof Error ? err.message : String(err)}`,
-          qrImageDataUrl: null,
-          fullImageDataUrl: null,
-          interactiveMode: false,
-          updatedAt: nowIso(),
-        };
+        if (this.qrCancelRequested) {
+          this.webQrState = {
+            active: false,
+            status: 'CANCELLED',
+            message: '已取消网页扫码登录',
+            qrImageDataUrl: null,
+            fullImageDataUrl: null,
+            interactiveMode: false,
+            updatedAt: nowIso(),
+          };
+        } else {
+          this.webQrState = {
+            active: false,
+            status: 'FAILED',
+            message: `获取登录二维码失败：${err instanceof Error ? err.message : String(err)}`,
+            qrImageDataUrl: null,
+            fullImageDataUrl: null,
+            interactiveMode: false,
+            updatedAt: nowIso(),
+          };
+        }
       } finally {
+        this.clearWebQrInactivityTimer();
         this.activeQrPage = null;
         this.qrInteractiveMode = false;
         this.qrActionLock = false;
-        if (context) {
-          await context.close().catch(() => {});
+        if (this.qrAbortController === abortCtrl) {
+          this.qrAbortController = null;
         }
-        browserBusy = false;
+        const ctxToClose = this.qrContext || context;
+        this.qrContext = null;
+        if (ctxToClose) {
+          await ctxToClose.close().catch(() => {});
+        }
+        if (this.webQrOwnsLock) {
+          this.webQrOwnsLock = false;
+          browserBusy = false;
+        }
+        if (this.qrRunPromise === qrTask) {
+          this.qrRunPromise = null;
+        }
         // 严格等待浏览器关闭落盘并释放 browserBusy 后再触发 resume 回调，避免抢锁冲突
         if (loggedInNickname !== null) {
           onSuccess?.(loggedInNickname);
@@ -1770,6 +1902,7 @@ export class XhsCollector {
       }
     })();
 
+    this.qrRunPromise = qrTask;
     return { ok: true, message: '已开始获取小红书登录二维码，请稍候 3–5 秒...' };
   }
 
@@ -1783,9 +1916,7 @@ export class XhsCollector {
     exportedAt?: string;
     cookies?: Cookie[];
   }> {
-    if (browserBusy && this.cloudBrowserOwnsLock) {
-      await this.closeCloudBrowser();
-    }
+    await this.releaseIdleInteractiveLocks();
     if (browserBusy) {
       return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
     }
@@ -1840,9 +1971,7 @@ export class XhsCollector {
         message: '未能解析到有效的小红书 Cookie，请粘贴本系统导出的 JSON 或浏览器 Cookie 字符串',
       };
     }
-    if (browserBusy && this.cloudBrowserOwnsLock) {
-      await this.closeCloudBrowser();
-    }
+    await this.releaseIdleInteractiveLocks();
     if (browserBusy) {
       return { ok: false, message: '当前浏览器正在执行任务，请稍候再试' };
     }
@@ -1889,6 +2018,7 @@ export class XhsCollector {
     maxWaitMinutes = 5,
     onProgress?: (msg: string) => void
   ): Promise<{ ok: boolean; message: string }> {
+    await this.releaseIdleInteractiveLocks();
     if (browserBusy) {
       return { ok: false, message: '当前浏览器正在执行采集任务，请稍候再试' };
     }

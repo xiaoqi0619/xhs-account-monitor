@@ -434,6 +434,7 @@ export class MonitorScheduler {
       this.activeCollectAbort.abort();
       this.activeCollectAbort = null;
     }
+    this.collector.cancelWebQrLogin();
     void this.collector.closeCloudBrowser();
     this.nextRunAt = null;
     this.nextRunKind = null;
@@ -535,12 +536,12 @@ export class MonitorScheduler {
     return res;
   }
 
-  startWebQrLogin(): { ok: boolean; message: string } {
+  async startWebQrLogin(): Promise<{ ok: boolean; message: string }> {
     const wasPausedAuth = this.mode === 'PAUSED_AUTH';
     if (this.progressTextBeforeQr === null && !this.progressText.includes('登录二维码')) {
       this.progressTextBeforeQr = this.progressText;
     }
-    const res = this.collector.startWebQrLogin(
+    const res = await this.collector.startWebQrLogin(
       5,
       (msg) => {
         if (!this.isRunningNow) {
@@ -586,8 +587,9 @@ export class MonitorScheduler {
     return this.collector.dispatchWebQrInput(action);
   }
 
-  cancelWebQrLogin(): void {
-    this.collector.cancelWebQrLogin();
+  /** 强制取消网页扫码会话并等待浏览器彻底退出释锁 */
+  async cancelWebQrLogin(): Promise<void> {
+    await this.collector.cancelWebQrLoginAndWait();
     if (!this.isRunningNow && this.progressText.includes('登录二维码')) {
       const prev = this.progressTextBeforeQr;
       this.progressTextBeforeQr = null;

@@ -3272,6 +3272,7 @@ export function renderDashboardHtml(): string {
     let qrViewportW = 1366;
     let qrViewportH = 880;
     let qrSessionActive = false;
+    let qrStartRequestPending = false;
     let cloudSyncPollTimer = null;
     let lightboxIndex = 0;
     let lightboxRegistry = {};
@@ -5761,9 +5762,28 @@ export function renderDashboardHtml(): string {
       }
     }
 
+    /**
+     * 主动停止扫码状态轮询并通知后端立刻关闭扫码无头浏览器，防止切换 Cookie 或关窗时残留占锁。
+     */
+    function cancelWebQrSessionOnServer() {
+      stopWebQrPolling();
+      qrSessionActive = false;
+      const btn = document.getElementById('startQrBtn');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '获取二维码';
+      }
+      fetch('/api/actions/login-qr/cancel', { method: 'POST' }).catch(function() {});
+    }
+
     function switchCloudLoginTab(tab) {
       cloudLoginTab = tab === 'cookie' ? 'cookie' : 'qr';
-      if (cloudLoginTab !== 'qr') applyFullLoginViewUi(false);
+      if (cloudLoginTab !== 'qr') {
+        applyFullLoginViewUi(false);
+        if (cloudLoginPollTimer || qrSessionActive || qrStartRequestPending) {
+          cancelWebQrSessionOnServer();
+        }
+      }
       document.querySelectorAll('#cloudLoginTabs .seg-btn').forEach(function(b) {
         b.classList.toggle('active', b.getAttribute('data-cltab') === cloudLoginTab);
       });
@@ -5779,14 +5799,10 @@ export function renderDashboardHtml(): string {
     }
 
     function closeCloudLoginModal() {
-      const wasActive = Boolean(cloudLoginPollTimer) || qrSessionActive;
-      stopWebQrPolling();
       applyFullLoginViewUi(false);
-      qrSessionActive = false;
       document.getElementById('cloudLoginModal').classList.add('hidden');
-      if (wasActive) {
-        fetch('/api/actions/login-qr/cancel', { method: 'POST' }).catch(function() {});
-      }
+      // 无论本地轮询是否已就绪都向后端发一次幂等取消，彻底杜绝请求竞态造成的孤儿锁
+      cancelWebQrSessionOnServer();
     }
 
     function renderWebQrState(st) {
@@ -5951,8 +5967,15 @@ export function renderDashboardHtml(): string {
         btn.textContent = '获取中...';
       }
       if (txt) txt.textContent = '正在后台打开小红书登录页获取二维码，请稍候...';
+      qrStartRequestPending = true;
       try {
         const res = await fetch('/api/actions/login-qr/start', { method: 'POST' }).then(function(r) { return r.json(); });
+        const modalEl = document.getElementById('cloudLoginModal');
+        // 若接口返回前用户已关闭登录弹窗或切去了「导入 Cookie」，立即补发取消避免后台空转占锁
+        if (!modalEl || modalEl.classList.contains('hidden') || cloudLoginTab !== 'qr') {
+          if (res && res.ok) cancelWebQrSessionOnServer();
+          return;
+        }
         if (!res.ok) {
           showToast(res.message || '获取二维码失败', 'danger');
           if (btn) {
@@ -5969,6 +5992,8 @@ export function renderDashboardHtml(): string {
           btn.textContent = '获取二维码';
         }
         showToast('请求失败，请重试', 'danger');
+      } finally {
+        qrStartRequestPending = false;
       }
     }
 
@@ -6415,6 +6440,9 @@ export function renderDashboardHtml(): string {
     window.addEventListener('pagehide', function() {
       if (cbOpen && navigator.sendBeacon) {
         navigator.sendBeacon('/api/cloud-browser/close');
+      }
+      if ((qrSessionActive || qrStartRequestPending) && navigator.sendBeacon) {
+        navigator.sendBeacon('/api/actions/login-qr/cancel');
       }
       const st = currentState && currentState.status;
       if (st && st.cloudOnline && st.cloudStandbyOverridden) {

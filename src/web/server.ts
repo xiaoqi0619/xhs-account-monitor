@@ -461,7 +461,7 @@ export function createWebApp(
 
   app.post('/api/actions/login', async (c) => {
     if (isHeadlessServerEnv()) {
-      const res = scheduler.startWebQrLogin();
+      const res = await scheduler.startWebQrLogin();
       return c.json({ ...res, mode: 'web_qr' });
     }
     void scheduler.openInteractiveLogin();
@@ -472,8 +472,8 @@ export function createWebApp(
     });
   });
 
-  app.post('/api/actions/login-qr/start', (c) => {
-    const res = scheduler.startWebQrLogin();
+  app.post('/api/actions/login-qr/start', async (c) => {
+    const res = await scheduler.startWebQrLogin();
     return c.json(res);
   });
 
@@ -517,8 +517,8 @@ export function createWebApp(
     return c.json(res);
   });
 
-  app.post('/api/actions/login-qr/cancel', (c) => {
-    scheduler.cancelWebQrLogin();
+  app.post('/api/actions/login-qr/cancel', async (c) => {
+    await scheduler.cancelWebQrLogin();
     return c.json({ ok: true });
   });
 
