@@ -12,7 +12,7 @@ import {
   LOCAL_CONFIG_PATH,
   PROJECT_ROOT,
 } from './paths.ts';
-import type { AppConfig } from './types.ts';
+import type { AppConfig, EventType, MonitorEvent } from './types.ts';
 
 let dotEnvLoaded = false;
 
@@ -872,4 +872,347 @@ export function normalizeProfileBio(raw: unknown): string {
     .trim();
   if (!s || DEFAULT_EMPTY_BIO_RE.test(s)) return '';
   return s;
+}
+
+/**
+ * 非被监控账号本体的系统通知类事件类型：
+ * 仅保留在事件库与推送日志中，绝不出现在概览「最新动态」和每日汇总活动流里。
+ */
+export const SYSTEM_EVENT_TYPES: readonly EventType[] = [
+  'BASELINE_READY',
+  'DAILY_REPORT',
+  'TIME_REVIEW_ALERT',
+  'SYSTEM_ALERT',
+] as const;
+
+const SYSTEM_EVENT_TYPE_SET = new Set<string>(SYSTEM_EVENT_TYPES);
+
+/**
+ * 判断事件是否属于被监控账号自身动态（排除首次备份/每日汇总/时间偏差/系统提醒）。
+ */
+export function isAccountActivityEventType(eventType: EventType | string): boolean {
+  return !SYSTEM_EVENT_TYPE_SET.has(String(eventType || ''));
+}
+
+function stripEventBracketPrefix(raw: string): string {
+  return String(raw || '')
+    .replace(/^【[^】]+】\s*/, '')
+    .trim();
+}
+
+function extractBookTitleInner(raw: string): string {
+  const m = String(raw || '').match(/《([^》]+)》/);
+  return m ? m[1].trim() : '';
+}
+
+function stripRedIdSuffix(raw: string): string {
+  return String(raw || '')
+    .replace(/\s*[（(]\s*[A-Za-z0-9_.\-]{4,32}\s*[）)]\s*$/, '')
+    .trim();
+}
+
+function normalizeFeedTextInline(raw: string): string {
+  return String(raw || '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*->\s*/g, ' → ')
+    .trim();
+}
+
+function formatNumericTransitionText(
+  beforeNum: unknown,
+  afterNum: unknown,
+  beforeRaw: unknown,
+  afterRaw: unknown
+): string | null {
+  const bNum = Number(beforeNum);
+  const aNum = Number(afterNum);
+  if (!Number.isFinite(bNum) || !Number.isFinite(aNum)) return null;
+  const bDisp = String(beforeRaw ?? bNum).trim() || String(bNum);
+  const aDisp = String(afterRaw ?? aNum).trim() || String(aNum);
+  const diff = aNum - bNum;
+  return `${bDisp} → ${aDisp} (${formatSignedInt(diff)})`;
+}
+
+/**
+ * 将事件转换为面向概览「最新动态」与每日汇总时间线的精简版文案：
+ * - 去除与左侧标签重复的「【xxx】」前缀及冗余时间戳；
+ * - 只保留核心变化要点，完整前后对照与明细引导至「变动记录」查看；
+ * - 同时兼容带结构化快照的新事件与仅含文本的旧库历史记录，且多次调用幂等。
+ */
+export function formatConciseFeedEvent(
+  ev: Pick<MonitorEvent, 'eventType' | 'title' | 'body' | 'beforeSnapshot' | 'afterSnapshot'>
+): { title: string; body: string } {
+  const before = (ev.beforeSnapshot || {}) as Record<string, unknown>;
+  const after = (ev.afterSnapshot || {}) as Record<string, unknown>;
+  const rawTitle = String(ev.title || '').trim();
+  const rawBody = String(ev.body || '').trim();
+  const bookTitle = extractBookTitleInner(rawTitle) || extractBookTitleInner(rawBody);
+  const cleanInlineBody = normalizeFeedTextInline(rawBody);
+  const stripTrailingApprox = (s: string) => s.replace(/[（(]约\s*[^）)]+[）)]\s*$/, '').trim();
+
+  switch (ev.eventType) {
+    case 'FOLLOWS_CHANGED': {
+      const trans = formatNumericTransitionText(
+        before.followsNum,
+        after.followsNum,
+        before.follows,
+        after.follows
+      );
+      if (trans) return { title: `关注数 ${trans}`, body: '' };
+      const fallback = stripTrailingApprox(cleanInlineBody.replace(/^关注数(?:变化)?[：:]\s*/, ''));
+      return {
+        title: fallback ? `关注数 ${fallback}` : stripEventBracketPrefix(rawTitle) || '关注数变动',
+        body: '',
+      };
+    }
+
+    case 'FANS_CHANGED': {
+      const trans = formatNumericTransitionText(
+        before.fansNum,
+        after.fansNum,
+        before.fans,
+        after.fans
+      );
+      if (trans) return { title: `粉丝数 ${trans}`, body: '' };
+      const fallback = stripTrailingApprox(cleanInlineBody.replace(/^粉丝数(?:变化)?[：:]\s*/, ''));
+      return {
+        title: fallback ? `粉丝数 ${fallback}` : stripEventBracketPrefix(rawTitle) || '粉丝数变动',
+        body: '',
+      };
+    }
+
+    case 'INTERACTION_CHANGED': {
+      const trans = formatNumericTransitionText(
+        before.interactionNum,
+        after.interactionNum,
+        before.interaction,
+        after.interaction
+      );
+      if (trans) return { title: `总获赞与收藏 ${trans}`, body: '' };
+      const fallback = stripTrailingApprox(
+        cleanInlineBody.replace(/^总获赞与收藏[：:]?\s*/, '')
+      );
+      return {
+        title: fallback
+          ? `总获赞与收藏 ${fallback}`
+          : stripEventBracketPrefix(rawTitle) || '总获赞与收藏变动',
+        body: '',
+      };
+    }
+
+    case 'NOTE_LIKE_CHANGED': {
+      const title = bookTitle ? `《${bookTitle}》` : stripEventBracketPrefix(rawTitle) || '作品互动变化';
+      const body = stripTrailingApprox(cleanInlineBody).replace(/\s*\|\s*/g, ' · ');
+      return { title, body };
+    }
+
+    case 'AVATAR_CHANGED':
+      return {
+        title: '更换了新头像',
+        body: '新旧头像已存档，详情见变动记录',
+      };
+
+    case 'IP_CHANGED': {
+      const isNoteIp =
+        after.source === 'NOTE' ||
+        before.source === 'NOTE' ||
+        Boolean(bookTitle) ||
+        rawTitle.includes('笔记IP') ||
+        rawTitle.includes('笔记 IP') ||
+        rawBody.startsWith('笔记《');
+      const oldIp = String(before.ipLocation || '').trim();
+      const newIp = String(after.ipLocation || '').trim();
+      let ipTrans = oldIp && newIp ? `${oldIp} → ${newIp}` : '';
+      if (!ipTrans) {
+        const m =
+          rawTitle.match(/([\u4e00-\u9fa5A-Za-z0-9]+)\s*(?:→|->)\s*([\u4e00-\u9fa5A-Za-z0-9]+)/) ||
+          rawBody.match(/由【([^】]+)】变更为【([^】]+)】/) ||
+          rawBody.match(/([\u4e00-\u9fa5A-Za-z0-9]+)\s*(?:→|->)\s*([\u4e00-\u9fa5A-Za-z0-9]+)/);
+        if (m) ipTrans = `${m[1]} → ${m[2]}`;
+      }
+      const noteName = String(after.noteTitle || before.noteTitle || bookTitle || '').trim();
+      if (isNoteIp) {
+        return {
+          title: noteName
+            ? `《${truncateText(noteName, 26)}》IP：${ipTrans || '已变更'}`
+            : `笔记 IP：${ipTrans || '已变更'}`,
+          body: '详情见变动记录',
+        };
+      }
+      return {
+        title: `主页 IP：${ipTrans || stripEventBracketPrefix(rawTitle) || '已变更'}`,
+        body: '详情见变动记录',
+      };
+    }
+
+    case 'NICKNAME_CHANGED': {
+      const oldVal = String(before.value ?? '').trim();
+      const newVal = String(after.value ?? '').trim();
+      if (oldVal || newVal) {
+        return {
+          title: `名字：${oldVal || '（未知）'} → ${newVal || '（未知）'}`,
+          body: '详情见变动记录',
+        };
+      }
+      const m = rawTitle.match(/[：:]\s*(.+?\s*(?:→|->)\s*.+)$/);
+      return {
+        title: m ? `名字：${normalizeFeedTextInline(m[1])}` : stripEventBracketPrefix(rawTitle),
+        body: '详情见变动记录',
+      };
+    }
+
+    case 'GENDER_CHANGED': {
+      const oldVal = String(before.value ?? '').trim();
+      const newVal = String(after.value ?? '').trim();
+      if (oldVal || newVal) {
+        return {
+          title: `性别：${oldVal || '（未设置）'} → ${newVal || '（未设置）'}`,
+          body: '详情见变动记录',
+        };
+      }
+      const m = rawTitle.match(/[：:]\s*(.+?\s*(?:→|->)\s*.+)$/);
+      return {
+        title: m ? `性别：${normalizeFeedTextInline(m[1])}` : stripEventBracketPrefix(rawTitle),
+        body: '详情见变动记录',
+      };
+    }
+
+    case 'BIO_CHANGED': {
+      const hasNewField = Object.prototype.hasOwnProperty.call(after, 'value');
+      const newVal = normalizeFeedTextInline(String(after.value ?? ''));
+      if (hasNewField) {
+        if (!newVal) {
+          return { title: '清空了个性签名', body: '原签名已存档，详情见变动记录' };
+        }
+        return {
+          title: '修改了个性签名',
+          body: `新签名：${truncateText(newVal, 48)}（前后对比见变动记录）`,
+        };
+      }
+      if (rawBody.startsWith('新签名：')) {
+        return {
+          title: '修改了个性签名',
+          body: rawBody,
+        };
+      }
+      const bioMatch = rawBody.match(/变更为[：:「【]?([^」】]+)/);
+      if (bioMatch && bioMatch[1].trim()) {
+        return {
+          title: '修改了个性签名',
+          body: `新签名：${truncateText(normalizeFeedTextInline(bioMatch[1]), 48)}（前后对比见变动记录）`,
+        };
+      }
+      return {
+        title: rawTitle.includes('清空') ? '清空了个性签名' : '修改了个性签名',
+        body: '前后对比见变动记录',
+      };
+    }
+
+    case 'NEW_NOTE': {
+      const noteTitle = String(after.title || bookTitle || '').trim();
+      const title = noteTitle ? `《${noteTitle}》` : stripEventBracketPrefix(rawTitle) || '发布新笔记';
+      if (
+        !Object.prototype.hasOwnProperty.call(after, 'title') &&
+        (rawBody.startsWith('已备份 ') || rawBody.startsWith('已存档本地备份'))
+      ) {
+        return { title, body: rawBody };
+      }
+      const photoCnt = Array.isArray(after.localPhotoPaths) ? after.localPhotoPaths.length : 0;
+      const desc = normalizeFeedTextInline(String(after.desc || ''));
+      const parts: string[] = [photoCnt > 0 ? `已备份 ${photoCnt} 张原图` : '已存档本地备份'];
+      if (desc && desc !== noteTitle) {
+        parts.push(truncateText(desc, 44));
+      }
+      return { title, body: parts.join(' · ') };
+    }
+
+    case 'NOTE_UPDATED': {
+      const noteTitle = String(after.title || bookTitle || '').trim();
+      const title = noteTitle ? `《${noteTitle}》` : stripEventBracketPrefix(rawTitle) || '笔记已编辑';
+      const unchangedText = rawBody.includes('文字未变');
+      return {
+        title,
+        body: unchangedText
+          ? '检测到重新编辑（文字未变，详情见变动记录）'
+          : '编辑了标题或正文，前后对比见变动记录',
+      };
+    }
+
+    case 'NOTE_DELETED': {
+      const noteTitle = String(before.title || bookTitle || '').trim();
+      const title = noteTitle ? `《${noteTitle}》` : stripEventBracketPrefix(rawTitle) || '笔记已删除';
+      if (!Object.prototype.hasOwnProperty.call(before, 'title') && rawBody.startsWith('已删除或设为私密（')) {
+        return { title, body: rawBody };
+      }
+      const photoCnt = Array.isArray(before.localPhotoPaths) ? before.localPhotoPaths.length : 0;
+      return {
+        title,
+        body:
+          photoCnt > 0
+            ? `已删除或设为私密（已留存正文与 ${photoCnt} 张原图，详情见变动记录）`
+            : '已删除或设为私密（已留存本地备份，详情见变动记录）',
+      };
+    }
+
+    case 'NOTE_SUSPECTED': {
+      const noteTitle = bookTitle || stripEventBracketPrefix(rawTitle);
+      return {
+        title: noteTitle ? (noteTitle.startsWith('《') ? noteTitle : `《${noteTitle}》`) : '笔记暂未显示',
+        body: '主页暂未显示，下轮将再次确认',
+      };
+    }
+
+    case 'NOTE_RESTORED': {
+      const noteTitle = bookTitle || stripEventBracketPrefix(rawTitle);
+      return {
+        title: noteTitle ? (noteTitle.startsWith('《') ? noteTitle : `《${noteTitle}》`) : '笔记恢复显示',
+        body: '此前消失的笔记已重新恢复显示',
+      };
+    }
+
+    case 'NEW_COMMENT': {
+      const rawAuthorFromTitle = rawTitle.includes('》-')
+        ? rawTitle.slice(rawTitle.indexOf('》-') + 2).trim()
+        : rawTitle.includes(' · ')
+        ? rawTitle.slice(rawTitle.indexOf(' · ') + 3).trim()
+        : '';
+      const author = stripRedIdSuffix(String(after.nickname || rawAuthorFromTitle || ''));
+      let content = normalizeFeedTextInline(String(after.content || ''));
+      if (!content) {
+        const cm = rawBody.match(/(?:评论内容[：:]\s*|「)([^」|\n]+)/);
+        if (cm) content = normalizeFeedTextInline(cm[1]);
+      }
+      const title = `${bookTitle ? `《${bookTitle}》` : '作品新评论'}${author ? ` · ${author}` : ''}`;
+      const body = content
+        ? `「${truncateText(content, 56)}」`
+        : '收到一条新评论，详情见变动记录';
+      return { title, body };
+    }
+
+    case 'COMMENT_DELETED': {
+      const rawAuthorFromTitle = rawTitle.includes('》-')
+        ? rawTitle.slice(rawTitle.indexOf('》-') + 2).trim()
+        : rawTitle.includes(' · ')
+        ? rawTitle.slice(rawTitle.indexOf(' · ') + 3).trim()
+        : '';
+      const author = stripRedIdSuffix(String(before.nickname || rawAuthorFromTitle || ''));
+      let content = normalizeFeedTextInline(String(before.content || ''));
+      if (!content) {
+        const cm = rawBody.match(/(?:原评论内容[：:]\s*「?|已删评论[：:]\s*「)([^」|\n]+)/);
+        if (cm) content = normalizeFeedTextInline(cm[1]);
+      }
+      const title = `${bookTitle ? `《${bookTitle}》` : '评论已删除'}${author ? ` · ${author}` : ''}`;
+      const body = content
+        ? `已删评论：「${truncateText(content, 48)}」（详情见变动记录）`
+        : '一条评论已被删除，详情见变动记录';
+      return { title, body };
+    }
+
+    default:
+      return {
+        title: stripEventBracketPrefix(rawTitle) || rawTitle,
+        body: truncateText(cleanInlineBody, 72),
+      };
+  }
 }

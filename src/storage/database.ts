@@ -33,6 +33,7 @@ import {
   estimateDeletionWindow,
   extractXhsImageKey,
   formatDateTime,
+  SYSTEM_EVENT_TYPES,
   getLocalDateKey,
   getLocalDayBoundsIso,
   normalizeIpLocation,
@@ -1982,7 +1983,12 @@ export class MonitorDatabase {
       .run(pushed ? 1 : 0, pushError || null, eventId);
   }
 
-  getRecentEvents(limit = 80, dateKey?: string, userId?: string): MonitorEvent[] {
+  getRecentEvents(
+    limit = 80,
+    dateKey?: string,
+    userId?: string,
+    options?: { excludeSystem?: boolean }
+  ): MonitorEvent[] {
     const conds: string[] = [];
     const params: Array<string | number> = [];
     if (userId) {
@@ -1992,6 +1998,11 @@ export class MonitorDatabase {
     if (dateKey) {
       conds.push('date_key = ?');
       params.push(dateKey);
+    }
+    if (options?.excludeSystem && SYSTEM_EVENT_TYPES.length > 0) {
+      const placeholders = SYSTEM_EVENT_TYPES.map(() => '?').join(', ');
+      conds.push(`event_type NOT IN (${placeholders})`);
+      params.push(...SYSTEM_EVENT_TYPES);
     }
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     params.push(limit);
@@ -2043,6 +2054,8 @@ export class MonitorDatabase {
       shouldPush: Number(r.should_push) === 1,
       triggersBurst: Number(r.triggers_burst) === 1,
       isActivity: Number(r.is_activity) === 1,
+      beforeSnapshot: r.before_json ? JSON.parse(String(r.before_json)) : undefined,
+      afterSnapshot: r.after_json ? JSON.parse(String(r.after_json)) : undefined,
       createdAt: String(r.created_at),
     }));
   }

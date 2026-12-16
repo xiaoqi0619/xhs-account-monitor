@@ -40,6 +40,8 @@ import {
   DEFAULT_CONFIG,
   detectChromePath,
   extractXhsImageKey,
+  formatConciseFeedEvent,
+  isAccountActivityEventType,
   isInNightModeWindow,
   normalizeQqMailAddress,
   normalizeQqMailAuthCode,
@@ -683,6 +685,96 @@ async function runSelfTest(): Promise<void> {
     const scriptMatch = htmlBody.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch && scriptMatch[1], 'Web 控制台应包含内联前端脚本');
     new vm.Script(scriptMatch[1]);
+
+    // 5.5 概览「最新动态」过滤系统提醒 & 精简文案幂等性校验
+    assert.equal(isAccountActivityEventType('SYSTEM_ALERT'), false);
+    assert.equal(isAccountActivityEventType('BASELINE_READY'), false);
+    assert.equal(isAccountActivityEventType('DAILY_REPORT'), false);
+    assert.equal(isAccountActivityEventType('TIME_REVIEW_ALERT'), false);
+    assert.equal(isAccountActivityEventType('NEW_COMMENT'), true);
+    db.insertEvent({
+      userId: 'test_uid_001',
+      eventType: 'SYSTEM_ALERT',
+      title: '【系统提醒】登录态已失效',
+      body: '请重新扫码登录小红书账号',
+      level: 'critical',
+      shouldPush: true,
+      triggersBurst: false,
+      isActivity: false,
+      createdAt: new Date(2099, 4, 2, 1, 0, 0).toISOString(),
+    });
+    const rOverviewFiltered = await app.request('/api/overview');
+    const ovFiltered = (await rOverviewFiltered.json()) as {
+      recentEvents: Array<{ eventType: string; feedTitle?: string; feedBody?: string }>;
+    };
+    assert.ok(ovFiltered.recentEvents.length > 0, '概览最新动态应包含被监控账号的真实动态');
+    assert.equal(
+      ovFiltered.recentEvents.some((e) => !isAccountActivityEventType(e.eventType)),
+      false,
+      '概览最新动态绝不能包含 SYSTEM_ALERT / BASELINE_READY / DAILY_REPORT / TIME_REVIEW_ALERT 系统提醒'
+    );
+    for (const ev of ovFiltered.recentEvents) {
+      assert.ok(
+        ev.feedTitle && !/^【[^】]+】/.test(ev.feedTitle),
+        `精简标题不应再带冗余【】前缀，实际为: ${ev.feedTitle}`
+      );
+    }
+    const idempotentSamples = [
+      {
+        eventType: 'FOLLOWS_CHANGED' as const,
+        title: '【关注变动】momo',
+        body: '关注数变化：46 -> 51 (+5)（约 14:10）',
+        beforeSnapshot: { followsNum: 46, follows: '46' },
+        afterSnapshot: { followsNum: 51, follows: '51' },
+      },
+      {
+        eventType: 'IP_CHANGED' as const,
+        title: '【笔记IP属地变更】momo：上海 → 浙江',
+        body: '笔记《西湖徒步》IP 属地由【上海】变更为【浙江】',
+        beforeSnapshot: { ipLocation: '上海', source: 'NOTE', noteTitle: '西湖徒步' },
+        afterSnapshot: { ipLocation: '浙江', source: 'NOTE', noteTitle: '西湖徒步' },
+      },
+      {
+        eventType: 'BIO_CHANGED' as const,
+        title: '【个性签名变更】momo',
+        body: '账号签名已变更为：记录日常穿搭',
+        beforeSnapshot: { field: 'BIO', value: '旧签名' },
+        afterSnapshot: { field: 'BIO', value: '记录日常穿搭' },
+      },
+      {
+        eventType: 'NEW_NOTE' as const,
+        title: '【新发笔记】momo：《探店日记》',
+        body: '发布时间：今天 12:00 | 正文：一家宝藏咖啡店',
+        afterSnapshot: { title: '探店日记', desc: '一家宝藏咖啡店', localPhotoPaths: ['a.jpg', 'b.jpg'] },
+      },
+      {
+        eventType: 'NOTE_DELETED' as const,
+        title: '【删除笔记】momo：《探店日记》',
+        body: '检测到笔记已被删除',
+        beforeSnapshot: { title: '探店日记', localPhotoPaths: ['a.jpg', 'b.jpg'] },
+      },
+      {
+        eventType: 'NEW_COMMENT' as const,
+        title: '【新增评论】《探店日记》-小陈 (123456)',
+        body: '在笔记下出现新评论 | 评论内容：请问地址在哪？',
+        afterSnapshot: { nickname: '小陈 (123456)', content: '请问地址在哪？' },
+      },
+      {
+        eventType: 'COMMENT_DELETED' as const,
+        title: '【删除评论】《探店日记》-小陈 (123456)',
+        body: '原评论内容：「请问地址在哪？」',
+        beforeSnapshot: { nickname: '小陈 (123456)', content: '请问地址在哪？' },
+      },
+    ];
+    for (const sample of idempotentSamples) {
+      const first = formatConciseFeedEvent(sample);
+      const second = formatConciseFeedEvent({
+        eventType: sample.eventType,
+        title: first.title,
+        body: first.body,
+      });
+      assert.deepEqual(second, first, `formatConciseFeedEvent(${sample.eventType}) 应满足幂等性`);
+    }
     console.log('✓ [通过] 5. 本地可视化 Web 控制台（Linear 风格脚本语法校验）与 REST API 校验通过');
 
     // ------------------------------------------------------------------
@@ -1039,7 +1131,12 @@ async function runSelfTest(): Promise<void> {
     assert.equal(ovB.profile.userId, 'test_uid_002');
     assert.equal(ovB.stats.totalNotes, 1, '账号 B 笔记数应严格为 1');
     assert.equal(ovB.stats.totalComments, 0, '账号 B 评论数应严格为 0');
-    assert.equal(ovB.recentEvents.length, 1, '账号 B 动态应仅含自身 1 条建档动态');
+    assert.equal(ovB.recentEvents.length, 0, '账号 B 刚建档时，概览最新动态应过滤 BASELINE_READY 系统提醒，保持 0 条且不混入账号 A');
+    assert.equal(
+      db.getRecentEvents(10, undefined, 'test_uid_002').length,
+      1,
+      '数据库底层仍应保留账号 B 的 1 条首次备份系统记录供推送/日志追溯'
+    );
 
     // 7.4 切回账号 A（test_uid_001）-> 仍记得已完成首次建档，且数据与日报完整保留互不串台
     scheduler.reloadConfig(testConfig);

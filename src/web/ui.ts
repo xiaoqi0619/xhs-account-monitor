@@ -872,23 +872,26 @@ export function renderDashboardHtml(): string {
       color: var(--text-secondary);
     }
 
+    /* 最新动态 / 当日动态列表：允许自然换行完整显示文案，不再单行省略截断 */
     .event-row {
       display: grid;
-      grid-template-columns: 18px 94px minmax(0, 1fr) 138px;
-      align-items: center;
-      gap: 12px;
-      padding: 10px 16px;
+      grid-template-columns: 14px 86px minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 10px 12px;
+      padding: 11px 16px;
       border-bottom: 1px solid var(--border);
       transition: background 0.12s;
     }
     .event-row:last-child { border-bottom: none; }
     .event-row:hover { background: var(--bg-hover); }
     .event-row.clickable { cursor: pointer; }
+    .event-row > .pill { justify-self: start; }
     .event-dot {
       width: 7px;
       height: 7px;
       border-radius: 50%;
       justify-self: center;
+      margin-top: 6px;
     }
     .event-dot.danger { background: var(--danger); }
     .event-dot.warn { background: var(--warn); }
@@ -899,23 +902,22 @@ export function renderDashboardHtml(): string {
       font-size: 13px;
       font-weight: 500;
       color: var(--text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      line-height: 1.45;
+      word-break: break-word;
     }
     .event-body {
       font-size: 12px;
       color: var(--text-secondary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      margin-top: 2px;
+      line-height: 1.45;
+      word-break: break-word;
+      margin-top: 3px;
     }
     .event-time {
       font-size: 11.5px;
       color: var(--text-muted);
       text-align: right;
       white-space: nowrap;
+      margin-top: 2px;
     }
 
     /* Comparison Cards */
@@ -2099,9 +2101,7 @@ export function renderDashboardHtml(): string {
       .kpi-cell { border-bottom: 1px solid var(--border); }
       .kpi-cell:nth-child(2n) { border-right: none; }
       .kpi-cell:nth-last-child(-n+2) { border-bottom: none; }
-      .event-row { grid-template-columns: 14px 86px minmax(0, 1fr); }
-      .event-time { display: none; }
-      .daily-ev-win { grid-column: 3; text-align: left; }
+      .event-row { grid-template-columns: 14px 82px minmax(0, 1fr) auto; gap: 8px 10px; padding: 10px 14px; }
       .settings-row { grid-template-columns: 1fr; gap: 6px; }
       .review-two-col { grid-template-columns: 1fr; }
       .review-cal-cell { min-height: 40px; padding: 4px; }
@@ -2196,6 +2196,26 @@ export function renderDashboardHtml(): string {
 
       /* 复盘分析「数据变化」小卡改为上下两行排布，彻底消除标签与数值挤压错位 */
       .habit-grid { padding: 0 12px 12px; gap: 8px; }
+      /* 手机端最新动态 / 当日动态采用上下两行卡片，首行展示标签与时间，次行全宽完整显示内容 */
+      .event-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        padding: 11px 12px;
+      }
+      .event-dot { margin-top: 0; }
+      .event-time,
+      .daily-ev-win {
+        margin-left: auto;
+        margin-top: 0;
+        font-size: 11px;
+        text-align: right;
+      }
+      .event-main {
+        flex: 1 0 100%;
+        order: 4;
+      }
       .habit-item {
         flex-direction: column;
         align-items: flex-start;
@@ -2540,7 +2560,10 @@ export function renderDashboardHtml(): string {
           <div class="panel">
             <div class="list-header">
               <span>最新动态</span>
-              <span class="mono" style="font-weight:400;color:var(--text-muted);" id="eventsCountLabel">0</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button type="button" class="btn btn-ghost" style="height:22px;padding:0 6px;font-size:11.5px;" onclick="switchTab('comparisons')">查看变动记录</button>
+                <span class="mono" style="font-weight:400;color:var(--text-muted);" id="eventsCountLabel">0</span>
+              </div>
             </div>
             <div id="eventsList"></div>
           </div>
@@ -3667,6 +3690,77 @@ export function renderDashboardHtml(): string {
       loadComparisons();
     }
 
+    /**
+     * 从最新动态或每日汇总点击资料类变更时，自动切到「变动记录」并选中对应筛选标签查看前后详情。
+     */
+    function openComparisonByType(compType) {
+      closeDailySummaryDrawer();
+      const targetVal = compType || 'ALL';
+      const targetBtn =
+        document.querySelector('#compFilterSeg .seg-btn[value="' + targetVal + '"]') ||
+        document.querySelector('#compFilterSeg .seg-btn[value="ALL"]');
+      activeCompFilter = targetBtn ? (targetBtn.getAttribute('value') || 'ALL') : 'ALL';
+      document.querySelectorAll('#compFilterSeg .seg-btn').forEach(function(b) {
+        b.classList.toggle('active', b === targetBtn);
+      });
+      if (activeTab !== 'comparisons') {
+        switchTab('comparisons');
+      } else {
+        loadComparisons();
+      }
+    }
+
+    const FEED_SYSTEM_EVENT_TYPES = {
+      BASELINE_READY: true,
+      DAILY_REPORT: true,
+      TIME_REVIEW_ALERT: true,
+      SYSTEM_ALERT: true
+    };
+
+    const EVENT_TO_COMP_FILTER = {
+      AVATAR_CHANGED: 'AVATAR_CHANGED',
+      IP_CHANGED: 'IP_CHANGED',
+      NICKNAME_CHANGED: 'NICKNAME_CHANGED',
+      GENDER_CHANGED: 'GENDER_CHANGED',
+      BIO_CHANGED: 'BIO_CHANGED',
+      NOTE_DELETED: 'NOTE_DELETED',
+      NOTE_UPDATED: 'NOTE_EDITED',
+      NEW_COMMENT: 'COMMENT_APPEARED',
+      COMMENT_DELETED: 'COMMENT_DELETED'
+    };
+
+    /**
+     * 渲染单条动态行（概览「最新动态」与「每日汇总 → 当日动态」共用）：
+     * 展示精简版标题/摘要并支持完整换行，点击作品/评论动态直达作品详情，点击资料类变更直达变动记录。
+     */
+    function buildEventRowHtml(ev, timeHtml) {
+      const info = EVENT_LABELS[ev.eventType] || [ev.eventType, 'accent'];
+      const hasRealNoteId = Boolean(
+        ev.noteId &&
+        !String(ev.noteId).startsWith('ip_') &&
+        !String(ev.noteId).startsWith('avatar_') &&
+        !String(ev.noteId).startsWith('profile_')
+      );
+      let clickAttr = ' class="event-row"';
+      if (hasRealNoteId) {
+        const focusCid = ev.commentId ? ", \\'" + esc(ev.commentId) + "\\'" : '';
+        clickAttr = ' class="event-row clickable" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\'' + focusCid + ')"';
+      } else if (EVENT_TO_COMP_FILTER[ev.eventType]) {
+        clickAttr = ' class="event-row clickable" onclick="openComparisonByType(\\'' + esc(EVENT_TO_COMP_FILTER[ev.eventType]) + '\\')"';
+      }
+      const titleText = ev.feedTitle || ev.title || '';
+      const bodyText = ev.feedBody !== undefined ? ev.feedBody : (ev.body || '');
+      return '<div' + clickAttr + '>' +
+        '<span class="event-dot ' + info[1] + '"></span>' +
+        '<span class="pill ' + info[1] + '">' + esc(info[0]) + '</span>' +
+        '<div class="event-main">' +
+          '<div class="event-title">' + esc(titleText) + '</div>' +
+          (bodyText ? '<div class="event-body">' + esc(bodyText) + '</div>' : '') +
+        '</div>' +
+        timeHtml +
+      '</div>';
+    }
+
     function setNoteFilter(val, btn) {
       activeNoteFilter = val;
       document.querySelectorAll('[data-nfilter]').forEach(function(b) {
@@ -3965,30 +4059,20 @@ export function renderDashboardHtml(): string {
         document.getElementById('subCountAvatars').textContent = String(avHist.length);
         document.getElementById('subCountProfile').textContent = String(pfHist.length);
 
-        // Events Feed
-        const events = res.recentEvents || [];
+        // Events Feed（仅展示被监控账号自身动态，自动过滤系统提醒类事件）
+        const events = (res.recentEvents || []).filter(function(ev) {
+          return ev && !FEED_SYSTEM_EVENT_TYPES[ev.eventType];
+        });
         document.getElementById('eventsCountLabel').textContent = String(events.length);
         const listEl = document.getElementById('eventsList');
         if (events.length === 0) {
-          listEl.innerHTML = '<div class="empty-state" style="padding:32px;"><div style="font-size:12.5px;color:var(--text-muted);">暂无监控动态</div></div>';
+          listEl.innerHTML = '<div class="empty-state" style="padding:32px;"><div style="font-size:12.5px;color:var(--text-muted);">暂无账号动态</div></div>';
         } else {
           listEl.innerHTML = events.map(function(ev) {
-            const info = EVENT_LABELS[ev.eventType] || [ev.eventType, 'accent'];
-            const clickAttr = ev.noteId &&
-              !String(ev.noteId).startsWith('ip_') &&
-              !String(ev.noteId).startsWith('avatar_') &&
-              !String(ev.noteId).startsWith('profile_')
-              ? ' class="event-row clickable" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\')"'
-              : ' class="event-row"';
-            return '<div' + clickAttr + '>' +
-              '<span class="event-dot ' + info[1] + '"></span>' +
-              '<span class="pill ' + info[1] + '">' + esc(info[0]) + '</span>' +
-              '<div class="event-main">' +
-                '<div class="event-title">' + esc(ev.title) + '</div>' +
-                '<div class="event-body">' + esc(ev.body) + '</div>' +
-              '</div>' +
-              '<span class="event-time mono">' + esc(fmtTime(ev.createdAt)) + '</span>' +
-            '</div>';
+            return buildEventRowHtml(
+              ev,
+              '<span class="event-time mono">' + esc(fmtTime(ev.createdAt)) + '</span>'
+            );
           }).join('');
         }
 
@@ -4563,20 +4647,11 @@ export function renderDashboardHtml(): string {
       }
 
       tlEl.innerHTML = filtered.map(function(ev) {
-        const info = EVENT_LABELS[ev.eventType] || [ev.eventType, 'accent'];
-        const clickAttr = ev.noteId &&
-          !String(ev.noteId).startsWith('ip_') &&
-          !String(ev.noteId).startsWith('avatar_') &&
-          !String(ev.noteId).startsWith('profile_')
-          ? ' class="event-row clickable" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\')"'
-          : ' class="event-row"';
         const winText = ev.timeWindowText || ('约 ' + fmtTime(ev.createdAt).slice(11));
-        return '<div' + clickAttr + '>' +
-          '<span class="event-dot ' + info[1] + '"></span>' +
-          '<span class="pill ' + info[1] + '">' + esc(info[0]) + '</span>' +
-          '<div class="event-main"><div class="event-title">' + esc(ev.title) + '</div><div class="event-body">' + esc(ev.body) + '</div></div>' +
-          '<span class="daily-ev-win mono">' + esc(winText) + '</span>' +
-        '</div>';
+        return buildEventRowHtml(
+          ev,
+          '<span class="daily-ev-win mono">' + esc(winText) + '</span>'
+        );
       }).join('');
     }
 

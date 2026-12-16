@@ -16,11 +16,13 @@ import type {
 } from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
+  formatConciseFeedEvent,
   formatDateTime,
   formatNicknameWithRedId,
   formatSignedInt,
   getLocalDateKey,
   getLocalDayBoundsIso,
+  isAccountActivityEventType,
   nowIso,
   parseXhsRenderedTimeText,
   truncateText,
@@ -30,12 +32,7 @@ import { writeDailyReportFiles } from '../storage/file-store.ts';
 import { formatStoredNotePublishTime } from './diff-engine.ts';
 
 function isDailyActivityEvent(ev: MonitorEvent): boolean {
-  if (
-    ev.eventType === 'BASELINE_READY' ||
-    ev.eventType === 'DAILY_REPORT' ||
-    ev.eventType === 'TIME_REVIEW_ALERT' ||
-    ev.eventType === 'SYSTEM_ALERT'
-  ) {
+  if (!isAccountActivityEventType(ev.eventType)) {
     return false;
   }
   return (
@@ -293,13 +290,14 @@ export function runMidnightReconcileAndDailySummary(
       if (resolvedTime.activityHour >= 0 && resolvedTime.activityHour < 24) {
         hourlyActivity[resolvedTime.activityHour]++;
       }
+      const concise = formatConciseFeedEvent(ev);
       activityTimelineRaw.push({
         createdAt: ev.createdAt,
         activityHour: resolvedTime.activityHour,
         timeWindowText: resolvedTime.timeWindowText,
         eventType: ev.eventType,
-        title: ev.title,
-        body: ev.body,
+        title: concise.title,
+        body: concise.body,
         noteId: ev.noteId || null,
         level: ev.level,
       });

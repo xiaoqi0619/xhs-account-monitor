@@ -28,9 +28,11 @@ import type {
 } from '../shared/types.ts';
 import {
   extractUserIdFromProfileUrl,
+  formatConciseFeedEvent,
   getLocalDateKey,
   getWebAuthPassword,
   getYesterdayDateKey,
+  isAccountActivityEventType,
   isHeadlessServerEnv,
   nowIso,
   saveConfig,
@@ -218,7 +220,18 @@ export function createWebApp(
           profileFieldHistoryCount: 0,
           profileFieldChangeCount: 0,
         };
-    const recentEvents = activeUserId ? db.getRecentEvents(60, undefined, activeUserId) : [];
+    // 仅向概览「最新动态」输出被监控账号自身动态（自动排除系统提醒/首次备份/每日汇总/时间偏差），并附带精简文案
+    const rawRecentEvents = activeUserId
+      ? db.getRecentEvents(60, undefined, activeUserId, { excludeSystem: true })
+      : [];
+    const recentEvents = rawRecentEvents.map((ev) => {
+      const concise = formatConciseFeedEvent(ev);
+      return {
+        ...ev,
+        feedTitle: concise.title,
+        feedBody: concise.body,
+      };
+    });
     return c.json({
       ok: true,
       storageRoot: STORAGE_ROOT,
@@ -399,12 +412,33 @@ export function createWebApp(
       }
     }
 
+    // 对已落盘的历史每日汇总也实时做一次精简文案规范与系统事件兜底过滤，确保历史日期展示同样利落完整
+    const normalizedReport = report
+      ? {
+          ...report,
+          activityTimeline: (report.activityTimeline || [])
+            .filter((item) => isAccountActivityEventType(item.eventType))
+            .map((item) => {
+              const concise = formatConciseFeedEvent({
+                eventType: item.eventType,
+                title: item.title,
+                body: item.body,
+              });
+              return {
+                ...item,
+                title: concise.title,
+                body: concise.body,
+              };
+            }),
+        }
+      : null;
+
     return c.json({
       ok: true,
       dateKey,
       todayKey,
-      hasActivity: hasDailyReportActivity(report),
-      report,
+      hasActivity: hasDailyReportActivity(normalizedReport),
+      report: normalizedReport,
     });
   });
 
