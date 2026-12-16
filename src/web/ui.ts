@@ -3642,6 +3642,7 @@ export function renderDashboardHtml(): string {
     }
 
     function openDailySummaryDrawer(dateKeyOpt) {
+      closeDrawer();
       const todayKey = getFallbackTodayKey();
       const target = dateKeyOpt || selectedReviewDate || todayKey;
       selectedReviewDate = target;
@@ -3710,11 +3711,67 @@ export function renderDashboardHtml(): string {
       }
     }
 
+    /**
+     * 将事件时间戳格式化为本地日期键（YYYY-MM-DD），用于点击跳转每日汇总时自动选中对应日期。
+     */
+    function getEventDateKey(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) {
+        const m = String(iso).match(/^(\\d{4}-\\d{2}-\\d{2})/);
+        return m ? m[1] : '';
+      }
+      const p = function(n) { return String(n).padStart(2, '0'); };
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    }
+
+    /**
+     * 从最新动态（或每日汇总）点击笔记/评论/赞藏类动态时，
+     * 跳转到「本地备份 → 笔记存档」，若有具体笔记 ID 则同时打开对应存档详情并定位高亮评论。
+     */
+    async function openFeedEventInArchive(noteId, commentId) {
+      closeDailySummaryDrawer();
+      if (noteId && activeNoteFilter !== 'ALL') {
+        activeNoteFilter = 'ALL';
+        document.querySelectorAll('[data-nfilter]').forEach(function(b) {
+          b.classList.toggle('active', b.getAttribute('data-nfilter') === 'ALL');
+        });
+      }
+      openArchiveSub('notes');
+      if (noteId) {
+        await openNoteDetail(noteId, commentId || undefined);
+      }
+    }
+
     const FEED_SYSTEM_EVENT_TYPES = {
       BASELINE_READY: true,
       DAILY_REPORT: true,
       TIME_REVIEW_ALERT: true,
       SYSTEM_ALERT: true
+    };
+
+    /** 概览「最新动态」中点击跳转到「本地备份」的事件类型（作品 / 评论 / 赞藏类） */
+    const FEED_ARCHIVE_EVENT_TYPES = {
+      NEW_NOTE: true,
+      NOTE_UPDATED: true,
+      NOTE_DELETED: true,
+      NOTE_SUSPECTED: true,
+      NOTE_RESTORED: true,
+      NOTE_LIKE_CHANGED: true,
+      INTERACTION_CHANGED: true,
+      NEW_COMMENT: true,
+      COMMENT_DELETED: true
+    };
+
+    /** 概览「最新动态」中点击跳转到「每日汇总」的事件类型（关注 / 粉丝 / IP / 头像 / 资料类） */
+    const FEED_DAILY_EVENT_TYPES = {
+      FOLLOWS_CHANGED: true,
+      FANS_CHANGED: true,
+      IP_CHANGED: true,
+      AVATAR_CHANGED: true,
+      NICKNAME_CHANGED: true,
+      GENDER_CHANGED: true,
+      BIO_CHANGED: true
     };
 
     const EVENT_TO_COMP_FILTER = {
@@ -3731,9 +3788,14 @@ export function renderDashboardHtml(): string {
 
     /**
      * 渲染单条动态行（概览「最新动态」与「每日汇总 → 当日动态」共用）：
-     * 展示精简版标题/摘要并支持完整换行，点击作品/评论动态直达作品详情，点击资料类变更直达变动记录。
+     * - 概览「最新动态」（sourceContext === 'overview'）：
+     *   笔记/评论/赞藏类动态点击跳转「本地备份」（有具体作品时自动打开该作品详情并高亮评论）；
+     *   关注/粉丝/IP/头像/资料类动态点击打开「每日汇总」并自动定位至该动态所在日期。
+     * - 每日汇总「当日动态」（sourceContext === 'daily'）：
+     *   笔记/评论类有作品 ID 时直接顶层弹出作品详情，总赞藏跳转本地备份，资料/IP/头像类跳转「变动记录」查看前后对比。
      */
-    function buildEventRowHtml(ev, timeHtml) {
+    function buildEventRowHtml(ev, timeHtml, sourceContext) {
+      const ctx = sourceContext || 'overview';
       const info = EVENT_LABELS[ev.eventType] || [ev.eventType, 'accent'];
       const hasRealNoteId = Boolean(
         ev.noteId &&
@@ -3742,11 +3804,29 @@ export function renderDashboardHtml(): string {
         !String(ev.noteId).startsWith('profile_')
       );
       let clickAttr = ' class="event-row"';
-      if (hasRealNoteId) {
-        const focusCid = ev.commentId ? ", \\'" + esc(ev.commentId) + "\\'" : '';
-        clickAttr = ' class="event-row clickable" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\'' + focusCid + ')"';
-      } else if (EVENT_TO_COMP_FILTER[ev.eventType]) {
-        clickAttr = ' class="event-row clickable" onclick="openComparisonByType(\\'' + esc(EVENT_TO_COMP_FILTER[ev.eventType]) + '\\')"';
+      if (ctx === 'overview') {
+        if (FEED_ARCHIVE_EVENT_TYPES[ev.eventType]) {
+          const nid = hasRealNoteId ? esc(ev.noteId) : '';
+          const cid = hasRealNoteId && ev.commentId ? esc(ev.commentId) : '';
+          clickAttr = ' class="event-row clickable" title="点击跳转到本地备份查看" onclick="openFeedEventInArchive(\\'' + nid + '\\', \\'' + cid + '\\')"';
+        } else if (FEED_DAILY_EVENT_TYPES[ev.eventType]) {
+          const dKey = getEventDateKey(ev.createdAt);
+          clickAttr = ' class="event-row clickable" title="点击跳转到每日汇总查看" onclick="openDailySummaryDrawer(\\'' + esc(dKey) + '\\')"';
+        } else if (hasRealNoteId) {
+          const focusCid = ev.commentId ? ", \\'" + esc(ev.commentId) + "\\'" : '';
+          clickAttr = ' class="event-row clickable" title="点击跳转到本地备份查看" onclick="openFeedEventInArchive(\\'' + esc(ev.noteId) + '\\'' + (focusCid ? focusCid : ", \\'\\'") + ')"';
+        }
+      } else {
+        if (FEED_ARCHIVE_EVENT_TYPES[ev.eventType]) {
+          if (hasRealNoteId) {
+            const focusCid = ev.commentId ? ", \\'" + esc(ev.commentId) + "\\'" : '';
+            clickAttr = ' class="event-row clickable" title="点击查看作品存档详情" onclick="openNoteDetail(\\'' + esc(ev.noteId) + '\\'' + focusCid + ')"';
+          } else {
+            clickAttr = ' class="event-row clickable" title="点击跳转到本地备份查看" onclick="openFeedEventInArchive(\\'\\', \\'\\')"';
+          }
+        } else if (EVENT_TO_COMP_FILTER[ev.eventType]) {
+          clickAttr = ' class="event-row clickable" title="点击跳转到变动记录查看对比" onclick="openComparisonByType(\\'' + esc(EVENT_TO_COMP_FILTER[ev.eventType]) + '\\')"';
+        }
       }
       const titleText = ev.feedTitle || ev.title || '';
       const bodyText = ev.feedBody !== undefined ? ev.feedBody : (ev.body || '');
@@ -4071,7 +4151,8 @@ export function renderDashboardHtml(): string {
           listEl.innerHTML = events.map(function(ev) {
             return buildEventRowHtml(
               ev,
-              '<span class="event-time mono">' + esc(fmtTime(ev.createdAt)) + '</span>'
+              '<span class="event-time mono">' + esc(fmtTime(ev.createdAt)) + '</span>',
+              'overview'
             );
           }).join('');
         }
@@ -4650,7 +4731,8 @@ export function renderDashboardHtml(): string {
         const winText = ev.timeWindowText || ('约 ' + fmtTime(ev.createdAt).slice(11));
         return buildEventRowHtml(
           ev,
-          '<span class="daily-ev-win mono">' + esc(winText) + '</span>'
+          '<span class="daily-ev-win mono">' + esc(winText) + '</span>',
+          'daily'
         );
       }).join('');
     }

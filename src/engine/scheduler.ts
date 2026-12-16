@@ -32,6 +32,7 @@ import {
 } from '../shared/utils.ts';
 import type { MonitorDatabase } from '../storage/database.ts';
 import { appendEventLogFile } from '../storage/file-store.ts';
+import { executeCloudSync } from '../storage/sync.ts';
 import { refreshAllReviewAnalyticsSnapshots } from './analytics.ts';
 import { processCollectResult } from './diff-engine.ts';
 import {
@@ -88,6 +89,8 @@ export class MonitorScheduler {
   private cloudCheckedAt: string | null = null;
   private cloudRemoteMode: string | null = null;
   private cloudStandbyOverridden = false;
+  /** 本地巡检前最近一次自动拉取云端数据库的时间戳（用于 5 分钟冷却与接管首次必拉） */
+  private lastPrePatrolPullAtMs = 0;
   private localInstanceId: string | null = null;
   private activeCollectAbort: AbortController | null = null;
   private pauseRequestedDuringRun = false;
@@ -157,8 +160,48 @@ export class MonitorScheduler {
 
   private enterCloudStandbyMode(): void {
     this.clearPatrolTimerAndCountdown();
+    this.lastPrePatrolPullAtMs = 0;
     this.mode = 'PAUSED_CLOUD_ONLINE';
     this.progressText = '检测到云端服务器在线运行，本地已停止自动监控与倒计时';
+  }
+
+  /**
+   * 本地桌面端在真正抓取小红书前，若已配置云端地址且云端近期运行过（含云端 PAUSED_AUTH 后本地接管、
+   * 首次启动或人工手动检查），先极速只读拉取一次云端数据库快照，避免拿多天前的过期本地快照对比误报。
+   * 网络不可达或鉴权失败时静默跳过，绝不阻塞本地正常巡检。
+   */
+  private async pullCloudStateBeforeLocalPatrol(signal: AbortSignal): Promise<void> {
+    if (isHeadlessServerEnv() || signal.aborted || this.pauseRequestedDuringRun) return;
+    const cloudUrl = this.getRemoteCloudSyncUrl();
+    if (!cloudUrl) return;
+
+    const nowMs = Date.now();
+    const cooldownMs = 5 * 60_000;
+    if (this.lastPrePatrolPullAtMs > 0 && nowMs - this.lastPrePatrolPullAtMs < cooldownMs) {
+      return;
+    }
+    // 若云端上次探活完全不可达且本机近期已成功跑过巡检，跳过多余拉取避免离线延迟
+    const recentLocalSuccess =
+      this.lastSuccessAt !== null && nowMs - new Date(this.lastSuccessAt).getTime() < 30 * 60_000;
+    if (!this.cloudOnline && this.cloudRemoteMode === null && recentLocalSuccess) {
+      return;
+    }
+
+    try {
+      this.progressText = '正在先拉取云端最新数据，防止旧快照误报...';
+      const syncRes = await executeCloudSync(this.db, {
+        remoteUrl: cloudUrl,
+        remotePassword: this.config.cloudSyncPassword,
+        direction: 'PULL',
+        localInstanceId: this.localInstanceId || undefined,
+        dbOnly: true,
+      });
+      if (syncRes.ok) {
+        this.lastPrePatrolPullAtMs = Date.now();
+      }
+    } catch {
+      // 云端拉取失败不影响本地正常巡检
+    }
   }
 
   private startLocalAutomation(delayMs = 1500): void {
@@ -862,6 +905,8 @@ export class MonitorScheduler {
     try {
       // 若用户当前正开着云端交互浏览器，先平滑交还浏览器锁并切为观看检查态，避免与检查任务抢锁
       await this.collector.yieldCloudBrowserForPatrol();
+      // 本地桌面端接管云端（如云端掉线 PAUSED_AUTH）或手动巡检前，先自动拉取云端最新库防止拿旧快照误报
+      await this.pullCloudStateBeforeLocalPatrol(collectAbort.signal);
       if (collectAbort.signal.aborted || this.pauseRequestedDuringRun) {
         this.clearPatrolTimerAndCountdown();
         if (this.cloudOnline && !this.cloudStandbyOverridden) {

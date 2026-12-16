@@ -1674,6 +1674,107 @@ async function runSelfTest(): Promise<void> {
       });
       assert.equal(selfSyncRes.ok, false, '当远端 instanceId 与本机相同时必须拒绝自同步');
       assert.ok(selfSyncRes.message.includes('自身'), '拒绝自同步提示应明确告知请在本地电脑执行同步');
+
+      // 9.6 同步乱序防退化 + 过期旧快照误报计数事件自动自愈回归测试
+      const staleUid = 'sync_uid_stale_regression';
+      const mkSnap = (follows: number) => ({
+        userId: staleUid,
+        redId: 'stale999',
+        nickname: '时间序测试号',
+        gender: '男',
+        avatar: '',
+        desc: '',
+        ipLocation: '浙江',
+        followsRaw: String(follows),
+        followsNum: follows,
+        fansRaw: '27',
+        fansNum: 27,
+        interactionRaw: '100',
+        interactionNum: 100,
+      });
+      // 本地：停留在 06-10（关注 51），06-16 20:27 接管时未同步直接抓到 53 误报 51->53
+      localSyncDb.insertProfileSnapshot(mkSnap(51), null, '2099-06-10T02:00:00.000Z');
+      localSyncDb.insertProfileSnapshot(mkSnap(53), null, '2099-06-16T12:27:35.000Z');
+      localSyncDb.insertEvent({
+        userId: staleUid,
+        eventType: 'FOLLOWS_CHANGED',
+        title: '【关注变动】时间序测试号',
+        body: '关注数变化：51 -> 53 (+2)（约 20:27）',
+        level: 'active',
+        shouldPush: true,
+        triggersBurst: true,
+        isActivity: true,
+        beforeSnapshot: { follows: '51', followsNum: 51 },
+        afterSnapshot: { follows: '53', followsNum: 53 },
+        createdAt: '2099-06-16T12:27:35.000Z',
+      });
+
+      // 云端：06-13 真实发生 51->52 与 52->53，且 06-16 20:05 已是 53
+      cloudSyncDb.insertProfileSnapshot(mkSnap(51), null, '2099-06-13T01:17:00.000Z');
+      cloudSyncDb.insertProfileSnapshot(mkSnap(52), null, '2099-06-13T01:35:00.000Z');
+      cloudSyncDb.insertEvent({
+        userId: staleUid,
+        eventType: 'FOLLOWS_CHANGED',
+        title: '【关注变动】时间序测试号',
+        body: '关注数变化：51 -> 52 (+1)（约 09:17~09:35）',
+        level: 'active',
+        shouldPush: true,
+        triggersBurst: true,
+        isActivity: true,
+        beforeSnapshot: { follows: '51', followsNum: 51 },
+        afterSnapshot: { follows: '52', followsNum: 52 },
+        createdAt: '2099-06-13T01:35:00.000Z',
+      });
+      cloudSyncDb.insertProfileSnapshot(mkSnap(53), null, '2099-06-13T08:13:00.000Z');
+      cloudSyncDb.insertEvent({
+        userId: staleUid,
+        eventType: 'FOLLOWS_CHANGED',
+        title: '【关注变动】时间序测试号',
+        body: '关注数变化：52 -> 53 (+1)（约 15:53~16:13）',
+        level: 'active',
+        shouldPush: true,
+        triggersBurst: true,
+        isActivity: true,
+        beforeSnapshot: { follows: '52', followsNum: 52 },
+        afterSnapshot: { follows: '53', followsNum: 53 },
+        createdAt: '2099-06-13T08:13:00.000Z',
+      });
+      cloudSyncDb.insertProfileSnapshot(mkSnap(53), null, '2099-06-16T12:05:00.000Z');
+      // 故意追加一条更早的历史旧快照到云端以制造 id 乱序（06-11 的 51 拿到更大 id）
+      cloudSyncDb.insertProfileSnapshot(mkSnap(51), null, '2099-06-11T04:00:00.000Z');
+      assert.equal(
+        cloudSyncDb.getLatestProfile(staleUid)?.followsNum,
+        53,
+        'getLatestProfile 必须严格按 captured_at 倒序，绝不能因同步追加旧快照而退回到 51'
+      );
+
+      const sync3 = await executeCloudSync(localSyncDb, {
+        remoteUrl,
+        remotePassword: 'sync-test-password-888',
+        direction: 'BOTH',
+        localStorageRoot: localSyncStorage,
+        dbOnly: true,
+      });
+      assert.equal(sync3.ok, true);
+      for (const sideDb of [localSyncDb, cloudSyncDb]) {
+        assert.equal(
+          sideDb.getLatestProfile(staleUid)?.followsNum,
+          53,
+          '双端同步后 getLatestProfile 必须保持最新采集时刻的 53'
+        );
+        const evs = sideDb.getRecentEvents(20, undefined, staleUid, { excludeSystem: true });
+        assert.equal(
+          evs.length,
+          2,
+          '合并后必须自动清理 06-16 20:27 过期快照误报的 51->53，且完整保留 06-13 的 2 条真实关注变动'
+        );
+        assert.equal(
+          evs[0]?.createdAt,
+          '2099-06-13T08:13:00.000Z',
+          'getRecentEvents 必须按 created_at 倒序返回（先 16:13 再 09:35）'
+        );
+        assert.equal(evs[1]?.createdAt, '2099-06-13T01:35:00.000Z');
+      }
     } finally {
       if (prevSyncPwd === undefined) delete process.env.WEB_PASSWORD;
       else process.env.WEB_PASSWORD = prevSyncPwd;

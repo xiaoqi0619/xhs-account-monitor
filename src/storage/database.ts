@@ -646,6 +646,8 @@ export class MonitorDatabase {
     ensureUserIdCol('patrol_runs');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_events_user_created ON events(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_profile_snapshots_user_captured ON profile_snapshots(user_id, captured_at DESC);
       CREATE INDEX IF NOT EXISTS idx_comparisons_user ON comparison_records(user_id, id DESC);
       CREATE INDEX IF NOT EXISTS idx_reconcile_user_date ON time_reconciliations(user_id, target_date_key, status);
       CREATE INDEX IF NOT EXISTS idx_patrol_user_date ON patrol_runs(user_id, date_key);
@@ -804,6 +806,13 @@ export class MonitorDatabase {
     } catch {
       // ignore
     }
+
+    // 自愈清理因双端未先同步、拿过期旧快照对比产生的关注/粉丝/赞藏误报事件
+    try {
+      this.cleanupStaleSyncMetricEvents();
+    } catch {
+      // ignore
+    }
   }
 
   /**
@@ -928,7 +937,7 @@ export class MonitorDatabase {
         'SELECT user_id, published_at, updated_at FROM notes WHERE note_id = ?'
       );
       const selLatestRevStmt = this.db.prepare(
-        'SELECT edited_at_ms, edited_time_text FROM note_revisions WHERE note_id = ? ORDER BY id DESC'
+        'SELECT edited_at_ms, edited_time_text FROM note_revisions WHERE note_id = ? ORDER BY changed_at DESC, id DESC'
       );
       const updNoteStmt = this.db.prepare(
         'UPDATE notes SET last_edited_at_ms = ?, last_edited_time_text = ?, edit_count = ? WHERE note_id = ?'
@@ -985,6 +994,148 @@ export class MonitorDatabase {
     }
 
     return falseRevs.length;
+  }
+
+  /**
+   * 精准清理因双端长期未同步、本地（或旧端）拿过期快照对比产生的误报计数变动事件
+   * （例如云端已在 12-13 记录 51→52→53，本地 12-16 接管前未同步仍拿 12-10 的 51 对比误报 51→53）：
+   * 仅当严格位于该事件发生时间之前最近一条按时间排序的 profile_snapshot 数值已等于事件的 after 值时，
+   * 才判定为过期快照误报并删除，同时失效受影响日期的每日汇总与复盘分析快照以便自动重算。
+   */
+  cleanupStaleSyncMetricEvents(): number {
+    const rows = this.db
+      .prepare(
+        `SELECT id, user_id, event_type, date_key, created_at, before_json, after_json, body
+         FROM events
+         WHERE event_type IN ('FOLLOWS_CHANGED', 'FANS_CHANGED', 'INTERACTION_CHANGED')
+         ORDER BY created_at ASC, id ASC`
+      )
+      .all() as Array<{
+      id: number;
+      user_id: string;
+      event_type: string;
+      date_key: string;
+      created_at: string;
+      before_json: string | null;
+      after_json: string | null;
+      body: string;
+    }>;
+
+    if (rows.length === 0) return 0;
+
+    const prevSnapStmt = this.db.prepare(
+      `SELECT follows_num, fans_num, interaction_num, captured_at
+       FROM profile_snapshots
+       WHERE user_id = ? AND captured_at < ?
+       ORDER BY captured_at DESC, id DESC
+       LIMIT 1`
+    );
+
+    const parseJsonSafe = (raw: string | null): Record<string, unknown> => {
+      if (!raw) return {};
+      try {
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === 'object' ? (obj as Record<string, unknown>) : {};
+      } catch {
+        return {};
+      }
+    };
+
+    const parseMetricPair = (
+      ev: (typeof rows)[number]
+    ): { col: 'follows_num' | 'fans_num' | 'interaction_num'; beforeVal: number; afterVal: number } | null => {
+      const beforeObj = parseJsonSafe(ev.before_json);
+      const afterObj = parseJsonSafe(ev.after_json);
+      let col: 'follows_num' | 'fans_num' | 'interaction_num';
+      let rawBefore: unknown;
+      let rawAfter: unknown;
+      if (ev.event_type === 'FOLLOWS_CHANGED') {
+        col = 'follows_num';
+        rawBefore = beforeObj.followsNum ?? beforeObj.follows;
+        rawAfter = afterObj.followsNum ?? afterObj.follows;
+      } else if (ev.event_type === 'FANS_CHANGED') {
+        col = 'fans_num';
+        rawBefore = beforeObj.fansNum ?? beforeObj.fans;
+        rawAfter = afterObj.fansNum ?? afterObj.fans;
+      } else {
+        col = 'interaction_num';
+        rawBefore = beforeObj.interactionNum ?? beforeObj.interaction;
+        rawAfter = afterObj.interactionNum ?? afterObj.interaction;
+      }
+      let beforeVal =
+        rawBefore !== undefined && rawBefore !== null && String(rawBefore).trim() !== ''
+          ? Number(rawBefore)
+          : NaN;
+      let afterVal =
+        rawAfter !== undefined && rawAfter !== null && String(rawAfter).trim() !== ''
+          ? Number(rawAfter)
+          : NaN;
+      if (!Number.isFinite(beforeVal) || !Number.isFinite(afterVal)) {
+        const m = String(ev.body || '').match(/(\d+)\s*(?:->|→)\s*(\d+)/);
+        if (m) {
+          beforeVal = Number(m[1]);
+          afterVal = Number(m[2]);
+        }
+      }
+      if (!Number.isFinite(beforeVal) || !Number.isFinite(afterVal) || beforeVal === afterVal) {
+        return null;
+      }
+      return { col, beforeVal, afterVal };
+    };
+
+    const staleIds: number[] = [];
+    const affectedUsers = new Set<string>();
+    const affectedUserDates = new Set<string>();
+
+    for (const ev of rows) {
+      if (!ev.user_id || !ev.created_at) continue;
+      const pair = parseMetricPair(ev);
+      if (!pair) continue;
+      const prev = prevSnapStmt.get(ev.user_id, ev.created_at) as
+        | { follows_num: number; fans_num: number; interaction_num: number; captured_at: string }
+        | undefined;
+      if (!prev) continue;
+      const prevVal = Number(prev[pair.col]);
+      if (Number.isFinite(prevVal) && prevVal === pair.afterVal) {
+        staleIds.push(ev.id);
+        affectedUsers.add(ev.user_id);
+        if (ev.date_key) {
+          affectedUserDates.add(`${ev.user_id}|${ev.date_key}`);
+        }
+      }
+    }
+
+    if (staleIds.length === 0) return 0;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const delEvStmt = this.db.prepare('DELETE FROM events WHERE id = ?');
+      for (const id of staleIds) {
+        delEvStmt.run(id);
+      }
+
+      const delDailyStmt = this.db.prepare(
+        'DELETE FROM daily_reports WHERE user_id = ? AND date_key = ?'
+      );
+      for (const key of affectedUserDates) {
+        const [uid, dk] = key.split('|');
+        if (uid && dk) delDailyStmt.run(uid, dk);
+      }
+
+      const delSnapStmt = this.db.prepare(
+        'DELETE FROM review_analytics_snapshots WHERE user_id = ?'
+      );
+      for (const uid of affectedUsers) {
+        delSnapStmt.run(uid);
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return staleIds.length;
   }
 
   close(): void {
@@ -1054,7 +1205,7 @@ export class MonitorDatabase {
   getLatestAvatarRecord(userId: string): AvatarHistoryItem | null {
     if (!userId) return null;
     const row = this.db
-      .prepare('SELECT * FROM avatar_history WHERE user_id = ? ORDER BY id DESC LIMIT 1')
+      .prepare('SELECT * FROM avatar_history WHERE user_id = ? ORDER BY captured_at DESC, id DESC LIMIT 1')
       .get(userId) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
@@ -1071,10 +1222,10 @@ export class MonitorDatabase {
   getAvatarHistory(userId?: string): AvatarHistoryItem[] {
     const rows = (userId
       ? this.db
-          .prepare('SELECT * FROM avatar_history WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+          .prepare('SELECT * FROM avatar_history WHERE user_id = ? ORDER BY captured_at DESC, id DESC LIMIT 50')
           .all(userId)
       : this.db
-          .prepare('SELECT * FROM avatar_history ORDER BY id DESC LIMIT 50')
+          .prepare('SELECT * FROM avatar_history ORDER BY captured_at DESC, id DESC LIMIT 50')
           .all()) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: Number(row.id),
@@ -1138,7 +1289,7 @@ export class MonitorDatabase {
     if (!userId) return null;
     const row = this.db
       .prepare(
-        'SELECT * FROM ip_history WHERE user_id = ? AND source = ? ORDER BY id DESC LIMIT 1'
+        'SELECT * FROM ip_history WHERE user_id = ? AND source = ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(userId, source) as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -1149,10 +1300,10 @@ export class MonitorDatabase {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     const rows = (userId
       ? this.db
-          .prepare('SELECT * FROM ip_history WHERE user_id = ? ORDER BY id DESC LIMIT ?')
+          .prepare('SELECT * FROM ip_history WHERE user_id = ? ORDER BY captured_at DESC, id DESC LIMIT ?')
           .all(userId, safeLimit)
       : this.db
-          .prepare('SELECT * FROM ip_history ORDER BY id DESC LIMIT ?')
+          .prepare('SELECT * FROM ip_history ORDER BY captured_at DESC, id DESC LIMIT ?')
           .all(safeLimit)) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapIpHistoryRow(row));
   }
@@ -1161,12 +1312,12 @@ export class MonitorDatabase {
     const rows = (userId
       ? this.db
           .prepare(
-            'SELECT * FROM ip_history WHERE date_key = ? AND user_id = ? AND previous_ip IS NOT NULL ORDER BY id ASC'
+            'SELECT * FROM ip_history WHERE date_key = ? AND user_id = ? AND previous_ip IS NOT NULL ORDER BY captured_at ASC, id ASC'
           )
           .all(dateKey, userId)
       : this.db
           .prepare(
-            'SELECT * FROM ip_history WHERE date_key = ? AND previous_ip IS NOT NULL ORDER BY id ASC'
+            'SELECT * FROM ip_history WHERE date_key = ? AND previous_ip IS NOT NULL ORDER BY captured_at ASC, id ASC'
           )
           .all(dateKey)) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapIpHistoryRow(row));
@@ -1220,7 +1371,7 @@ export class MonitorDatabase {
     if (!userId) return null;
     const row = this.db
       .prepare(
-        'SELECT * FROM profile_field_history WHERE user_id = ? AND field = ? ORDER BY id DESC LIMIT 1'
+        'SELECT * FROM profile_field_history WHERE user_id = ? AND field = ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(userId, field) as Record<string, unknown> | undefined;
     return row ? this.mapProfileFieldHistoryRow(row) : null;
@@ -1245,7 +1396,7 @@ export class MonitorDatabase {
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     params.push(safeLimit);
     const rows = this.db
-      .prepare(`SELECT * FROM profile_field_history ${where} ORDER BY id DESC LIMIT ?`)
+      .prepare(`SELECT * FROM profile_field_history ${where} ORDER BY captured_at DESC, id DESC LIMIT ?`)
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapProfileFieldHistoryRow(row));
   }
@@ -1254,21 +1405,22 @@ export class MonitorDatabase {
     const rows = (userId
       ? this.db
           .prepare(
-            'SELECT * FROM profile_field_history WHERE date_key = ? AND user_id = ? AND old_value IS NOT NULL ORDER BY id ASC'
+            'SELECT * FROM profile_field_history WHERE date_key = ? AND user_id = ? AND old_value IS NOT NULL ORDER BY captured_at ASC, id ASC'
           )
           .all(dateKey, userId)
       : this.db
           .prepare(
-            'SELECT * FROM profile_field_history WHERE date_key = ? AND old_value IS NOT NULL ORDER BY id ASC'
+            'SELECT * FROM profile_field_history WHERE date_key = ? AND old_value IS NOT NULL ORDER BY captured_at ASC, id ASC'
           )
           .all(dateKey)) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapProfileFieldHistoryRow(row));
   }
 
+  /** 读取目标账号按采集时间最新的主页快照（严格按 captured_at 倒序，免疫双端同步追加造成的 id 乱序） */
   getLatestProfile(userId?: string): (ProfileSnapshot & { localAvatarPath: string | null; capturedAt: string }) | null {
     const sql = userId
-      ? 'SELECT * FROM profile_snapshots WHERE user_id = ? ORDER BY id DESC LIMIT 1'
-      : 'SELECT * FROM profile_snapshots ORDER BY id DESC LIMIT 1';
+      ? 'SELECT * FROM profile_snapshots WHERE user_id = ? ORDER BY captured_at DESC, id DESC LIMIT 1'
+      : 'SELECT * FROM profile_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1';
     const row = (userId
       ? this.db.prepare(sql).get(userId)
       : this.db.prepare(sql).get()) as Record<string, unknown> | undefined;
@@ -1332,12 +1484,12 @@ export class MonitorDatabase {
   } {
     const firstRow = this.db
       .prepare(
-        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key = ? ORDER BY id ASC LIMIT 1'
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key = ? ORDER BY captured_at ASC, id ASC LIMIT 1'
       )
       .get(userId, dateKey) as Record<string, unknown> | undefined;
     const lastRow = this.db
       .prepare(
-        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key = ? ORDER BY id DESC LIMIT 1'
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key = ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(userId, dateKey) as Record<string, unknown> | undefined;
 
@@ -1366,7 +1518,7 @@ export class MonitorDatabase {
     if (!firstRow) {
       const latestBefore = this.db
         .prepare(
-          'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key <= ? ORDER BY id DESC LIMIT 1'
+          'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key <= ? ORDER BY captured_at DESC, id DESC LIMIT 1'
         )
         .get(userId, dateKey) as Record<string, unknown> | undefined;
       const mapped = mapRow(latestBefore);
@@ -1376,7 +1528,7 @@ export class MonitorDatabase {
     // 尝试取前一天最后一条作为起始基线，使当日净增更准确
     const prevDayLast = this.db
       .prepare(
-        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key < ? ORDER BY id DESC LIMIT 1'
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key < ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(userId, dateKey) as Record<string, unknown> | undefined;
 
@@ -1581,17 +1733,17 @@ export class MonitorDatabase {
   ): { likedDelta: number; collectedDelta: number } {
     const first = this.db
       .prepare(
-        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key <= ? ORDER BY CASE WHEN date_key < ? THEN 0 ELSE 1 END ASC, id DESC LIMIT 1'
+        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key <= ? ORDER BY CASE WHEN date_key < ? THEN 0 ELSE 1 END ASC, captured_at DESC, id DESC LIMIT 1'
       )
       .get(noteId, dateKey, dateKey) as { liked_num: number; collected_num: number } | undefined;
     const firstInDay = this.db
       .prepare(
-        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key = ? ORDER BY id ASC LIMIT 1'
+        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key = ? ORDER BY captured_at ASC, id ASC LIMIT 1'
       )
       .get(noteId, dateKey) as { liked_num: number; collected_num: number } | undefined;
     const lastInDay = this.db
       .prepare(
-        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key = ? ORDER BY id DESC LIMIT 1'
+        'SELECT liked_num, collected_num FROM note_metric_points WHERE note_id = ? AND date_key = ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(noteId, dateKey) as { liked_num: number; collected_num: number } | undefined;
 
@@ -1661,7 +1813,7 @@ export class MonitorDatabase {
 
   getNoteRevisions(noteId: string): NoteRevisionItem[] {
     const rows = this.db
-      .prepare('SELECT * FROM note_revisions WHERE note_id = ? ORDER BY id DESC LIMIT 50')
+      .prepare('SELECT * FROM note_revisions WHERE note_id = ? ORDER BY changed_at DESC, id DESC LIMIT 50')
       .all(noteId) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: Number(r.id),
@@ -1688,7 +1840,7 @@ export class MonitorDatabase {
     renderedTimeText: string
   ): void {
     const latest = this.db
-      .prepare('SELECT id FROM note_revisions WHERE note_id = ? ORDER BY id DESC LIMIT 1')
+      .prepare('SELECT id FROM note_revisions WHERE note_id = ? ORDER BY changed_at DESC, id DESC LIMIT 1')
       .get(noteId) as { id: number } | undefined;
     if (!latest) return;
     this.db
@@ -2007,7 +2159,7 @@ export class MonitorDatabase {
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     params.push(limit);
     const rows = this.db
-      .prepare(`SELECT * FROM events ${where} ORDER BY id DESC LIMIT ?`)
+      .prepare(`SELECT * FROM events ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: Number(r.id),
@@ -2034,12 +2186,12 @@ export class MonitorDatabase {
     const rows = (userId
       ? this.db
           .prepare(
-            'SELECT * FROM events WHERE user_id = ? AND (date_key = ? OR (created_at >= ? AND created_at <= ?)) ORDER BY id ASC'
+            'SELECT * FROM events WHERE user_id = ? AND (date_key = ? OR (created_at >= ? AND created_at <= ?)) ORDER BY created_at ASC, id ASC'
           )
           .all(userId, dateKey, startIso, endIso)
       : this.db
           .prepare(
-            'SELECT * FROM events WHERE date_key = ? OR (created_at >= ? AND created_at <= ?) ORDER BY id ASC'
+            'SELECT * FROM events WHERE date_key = ? OR (created_at >= ? AND created_at <= ?) ORDER BY created_at ASC, id ASC'
           )
           .all(dateKey, startIso, endIso)) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
@@ -2122,7 +2274,7 @@ export class MonitorDatabase {
     params.push(limit);
 
     const rows = this.db
-      .prepare(`SELECT * FROM comparison_records ${where} ORDER BY id DESC LIMIT ?`)
+      .prepare(`SELECT * FROM comparison_records ${where} ORDER BY detected_change_time DESC, id DESC LIMIT ?`)
       .all(...params) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
@@ -2420,12 +2572,12 @@ export class MonitorDatabase {
     const rows = (userId
       ? this.db
           .prepare(
-            'SELECT * FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id ASC'
+            'SELECT * FROM events WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY created_at ASC, id ASC'
           )
           .all(userId, startDateKey, endDateKey)
       : this.db
           .prepare(
-            'SELECT * FROM events WHERE date_key >= ? AND date_key <= ? ORDER BY id ASC'
+            'SELECT * FROM events WHERE date_key >= ? AND date_key <= ? ORDER BY created_at ASC, id ASC'
           )
           .all(startDateKey, endDateKey)) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
@@ -2454,12 +2606,12 @@ export class MonitorDatabase {
   } {
     const first = this.db
       .prepare(
-        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id ASC LIMIT 1'
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY captured_at ASC, id ASC LIMIT 1'
       )
       .get(userId, startDateKey, endDateKey) as Record<string, unknown> | undefined;
     const last = this.db
       .prepare(
-        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY id DESC LIMIT 1'
+        'SELECT * FROM profile_snapshots WHERE user_id = ? AND date_key >= ? AND date_key <= ? ORDER BY captured_at DESC, id DESC LIMIT 1'
       )
       .get(userId, startDateKey, endDateKey) as Record<string, unknown> | undefined;
     const mapRow = (row: Record<string, unknown> | undefined) =>
@@ -2932,43 +3084,43 @@ export class MonitorDatabase {
           `SELECT user_id, red_id, nickname, gender, avatar, local_avatar_path, desc, ip_location,
                   follows_raw, follows_num, fans_raw, fans_num, interaction_raw, interaction_num,
                   date_key, captured_at
-           FROM profile_snapshots ORDER BY id ASC`
+           FROM profile_snapshots ORDER BY captured_at ASC, id ASC`
         ),
         notes: pickAll('SELECT * FROM notes'),
         note_metric_points: pickAll(
           `SELECT note_id, date_key, liked_num, collected_num, comment_num, captured_at
-           FROM note_metric_points ORDER BY id ASC`
+           FROM note_metric_points ORDER BY captured_at ASC, id ASC`
         ),
         note_revisions: pickAll(
           `SELECT note_id, old_title, new_title, old_desc, new_desc, old_images_json, new_images_json,
                   edited_at_ms, edited_time_text, rendered_time_text, estimated_edit_window, changed_at
-           FROM note_revisions ORDER BY id ASC`
+           FROM note_revisions ORDER BY changed_at ASC, id ASC`
         ),
         comments: pickAll('SELECT * FROM comments'),
         user_red_id_cache: pickAll('SELECT * FROM user_red_id_cache'),
         avatar_history: pickAll(
           `SELECT user_id, avatar_key, sha256, remote_url, local_path, captured_at
-           FROM avatar_history ORDER BY id ASC`
+           FROM avatar_history ORDER BY captured_at ASC, id ASC`
         ),
         ip_history: pickAll(
           `SELECT user_id, ip_location, previous_ip, source, note_id, estimated_change_window, date_key, captured_at
-           FROM ip_history ORDER BY id ASC`
+           FROM ip_history ORDER BY captured_at ASC, id ASC`
         ),
         profile_field_history: pickAll(
           `SELECT user_id, field, old_value, new_value, estimated_change_window, date_key, captured_at
-           FROM profile_field_history ORDER BY id ASC`
+           FROM profile_field_history ORDER BY captured_at ASC, id ASC`
         ),
         events: pickAll(
           `SELECT user_id, event_type, title, body, note_id, comment_id, level, should_push,
                   triggers_burst, is_activity, before_json, after_json, pushed, push_error, date_key, created_at
-           FROM events ORDER BY id ASC`
+           FROM events ORDER BY created_at ASC, id ASC`
         ),
         comparison_records: pickAll(
           `SELECT user_id, date_key, compare_type, note_id, comment_id, note_title, author_nickname,
                   local_saved_content, new_content_if_edited, local_photo_paths_json, note_publish_time,
                   comment_publish_time, first_captured_time, last_seen_alive_time, detected_change_time,
                   estimated_action_time_text, survival_minutes, summary_text, created_at
-           FROM comparison_records ORDER BY id ASC`
+           FROM comparison_records ORDER BY detected_change_time ASC, id ASC`
         ),
         time_reconciliations: pickAll(
           `SELECT user_id, target_date_key, item_type, target_id, note_id, title_or_excerpt,
@@ -2983,7 +3135,7 @@ export class MonitorDatabase {
         patrol_runs: pickAll(
           `SELECT user_id, run_type, status, notes_scanned, comments_scanned, events_count,
                   error_msg, date_key, started_at, finished_at
-           FROM patrol_runs ORDER BY id ASC`
+           FROM patrol_runs ORDER BY started_at ASC, id ASC`
         ),
       },
     };
@@ -3897,9 +4049,14 @@ export class MonitorDatabase {
       throw err;
     }
 
-    // 合并后顺手清理来自旧端同步的同图 CDN 签名误报改文记录，防止死灰复燃
+    // 合并后顺手清理来自旧端同步的同图 CDN 签名误报改文记录与过期旧快照误报计数事件，防止死灰复燃
     try {
       this.cleanupFalseCdnEditRecords();
+    } catch {
+      // ignore
+    }
+    try {
+      this.cleanupStaleSyncMetricEvents();
     } catch {
       // ignore
     }

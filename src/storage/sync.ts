@@ -298,6 +298,8 @@ interface CloudSyncOptions {
   localInstanceId?: string;
   localConfig?: AppConfig;
   applyLocalConfig?: (partial: Partial<SyncableAppConfig>) => AppConfig;
+  /** 仅同步数据库快照与记录、跳过图片与报告文件传输（供本地接管前极速校准快照使用） */
+  dbOnly?: boolean;
   onProgress?: (msg: string) => void;
 }
 
@@ -501,26 +503,28 @@ export async function executeCloudSync(
         refreshAllReviewAnalyticsSnapshots(db, syncUid);
       }
 
-      const localFiles = listLocalSyncFiles(storageRoot);
-      const toDownload = diffMissingFiles(expJson.files || [], localFiles);
-      if (toDownload.length > 0) {
-        let doneCount = 0;
-        await runWithConcurrency(toDownload, 4, async (entry) => {
-          const fileRes = await fetch(
-            `${baseUrl}/api/sync/file?path=${encodeURIComponent(entry.relPath)}`,
-            {
-              headers: buildHeaders(),
-              signal: AbortSignal.timeout(30_000),
+      if (!options.dbOnly) {
+        const localFiles = listLocalSyncFiles(storageRoot);
+        const toDownload = diffMissingFiles(expJson.files || [], localFiles);
+        if (toDownload.length > 0) {
+          let doneCount = 0;
+          await runWithConcurrency(toDownload, 4, async (entry) => {
+            const fileRes = await fetch(
+              `${baseUrl}/api/sync/file?path=${encodeURIComponent(entry.relPath)}`,
+              {
+                headers: buildHeaders(),
+                signal: AbortSignal.timeout(30_000),
+              }
+            );
+            if (fileRes.ok) {
+              const buf = Buffer.from(await fileRes.arrayBuffer());
+              const w = writeLocalSyncFile(entry.relPath, buf, storageRoot);
+              if (w.ok) filesDownloaded++;
             }
-          );
-          if (fileRes.ok) {
-            const buf = Buffer.from(await fileRes.arrayBuffer());
-            const w = writeLocalSyncFile(entry.relPath, buf, storageRoot);
-            if (w.ok) filesDownloaded++;
-          }
-          doneCount++;
-          emit(`正在拉取云端缺失图片与文件 (${doneCount}/${toDownload.length})...`);
-        });
+            doneCount++;
+            emit(`正在拉取云端缺失图片与文件 (${doneCount}/${toDownload.length})...`);
+          });
+        }
       }
     }
 
@@ -576,27 +580,29 @@ export async function executeCloudSync(
       };
       pushedStats = mergeJson.stats;
 
-      const localFiles = listLocalSyncFiles(storageRoot);
-      const toUpload = diffMissingFiles(localFiles, mergeJson.files || []);
-      if (toUpload.length > 0) {
-        let doneCount = 0;
-        await runWithConcurrency(toUpload, 4, async (entry) => {
-          const buf = readLocalSyncFile(entry.relPath, storageRoot);
-          if (buf) {
-            const upRes = await fetch(
-              `${baseUrl}/api/sync/file?path=${encodeURIComponent(entry.relPath)}`,
-              {
-                method: 'POST',
-                headers: buildHeaders({ 'Content-Type': 'application/octet-stream' }),
-                body: new Uint8Array(buf),
-                signal: AbortSignal.timeout(30_000),
-              }
-            );
-            if (upRes.ok) filesUploaded++;
-          }
-          doneCount++;
-          emit(`正在上传本地缺失图片与文件到云端 (${doneCount}/${toUpload.length})...`);
-        });
+      if (!options.dbOnly) {
+        const localFiles = listLocalSyncFiles(storageRoot);
+        const toUpload = diffMissingFiles(localFiles, mergeJson.files || []);
+        if (toUpload.length > 0) {
+          let doneCount = 0;
+          await runWithConcurrency(toUpload, 4, async (entry) => {
+            const buf = readLocalSyncFile(entry.relPath, storageRoot);
+            if (buf) {
+              const upRes = await fetch(
+                `${baseUrl}/api/sync/file?path=${encodeURIComponent(entry.relPath)}`,
+                {
+                  method: 'POST',
+                  headers: buildHeaders({ 'Content-Type': 'application/octet-stream' }),
+                  body: new Uint8Array(buf),
+                  signal: AbortSignal.timeout(30_000),
+                }
+              );
+              if (upRes.ok) filesUploaded++;
+            }
+            doneCount++;
+            emit(`正在上传本地缺失图片与文件到云端 (${doneCount}/${toUpload.length})...`);
+          });
+        }
       }
     }
 
